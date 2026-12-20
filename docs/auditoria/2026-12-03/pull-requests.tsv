@@ -1,0 +1,39 @@
+PR	proposta	base	sha	estado_no_github	evidencia
+8	Agrupar compradores operacionais no PostgreSQL para a mesclagem de público	main	d1f004c28071669a4492663111f03fbc7c2d7170	rascunho aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/8
+9	Conserva pedidos de anúncios fora do período da coorte FARMA	main	ae262dc67a6fdd5aae78f2833654a71c8c5cb422	rascunho aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/9
+10	Distingue a falta de permissão da indisponibilidade do leitor em respostas 503	main	cc8a13ce5d60966cec849859e723ddca0ac0eb7f	rascunho aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/10
+11	Reaproveita o resumo ABC FARMA entre os sete componentes da mesma revisão	main	94bf59d80ed72da15190757b04043f4663a542f2	rascunho aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/11
+12	Consolidar rankings e participação de produtos no leitor FARMA	main	c3d42d4ee83a79d3d2e6363ea65abc7ceebf6d87	rascunho aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/12
+13	Compartilha o cálculo do ranking ABC entre tabela e seletor FARMA	main	3f5db0c8f52b67c2de8c7590a10d6cda63b6e388	rascunho aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/13
+14	Homologação integrada do leitor FARMA e das fontes do Looker	main	c992b5dba57f5e84bfa9cf27cbe7a8b2423967ac	rascunho aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/14
+16	Central: endereço oficial nos convites e no acesso [skip release]	main	c7e2001dc6dcea64b7a2f6dbe6c2b3d66adfe7d2	rascunho aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/16
+17	Central HML: papéis Admin, Convidado e Super Admin	main	3d91b76e4b52c1bd891eb3b1c1cf04411963b7a8	aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/17
+18	Manutenção verificada de armazenamento VPS e R2	main	e7873cde4a0d96281ba88705196d6024bf27ef24	aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/18
+19	Noturno FARMA HML: leitura real e planejamento sem aplicação	main	59a8b15502de65bb79c3b60a288df02c8da10b24	rascunho aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/19
+20	FARMA HML: replay offline com retomada, progresso e PDF	work/farma-leitura-real-amostral-20261127	bff08364e02788a731b01ea21b2728d4c1e29076	rascunho aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/20
+21	Métricas FARMA: abas, produtos, anúncios e busca de pedidos	work/farma-referencia-congelada-20261128	9b811955a11e34d98b87a9d345d9fc3769895cc2	rascunho aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/21
+22	NexoFlow Métricas: organizar Delivery e iFood por canal	codex/metricas-farma-abas	7f677ab53c849ce0a862e0d8fb37ce0eda6eb575	rascunho aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/22
+23	Alinhar a cobertura do histórico FARMA à conferência da publicação	main	075a915e1122200fc8e7109a11aee48ce6fd6d64	aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/23
+24	Coordenar o Noturno FarmaLíder entre Windows e Hub	codex/cobertura-farma-apos-conferencia	5e5f181f2169d4cc8506b051c030f7b05cddb750	rascunho aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/24
+25	Calcular o CAC somente com histórico confirmado no período	codex/cobertura-farma-apos-conferencia	0468a1c62b47b2524d7006e8e3298f2870c5fa02	rascunho aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/25
+26	Coletar transferências a cada cinco minutos e conciliar pedidos em homologação	codex/metricas-farma-abas	07fdf23da1dd4e1479b6428813cef6a4dc200c25	rascunho aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/26
+27	Conciliar pedidos e transferências FARMA em homologação	codex/transferencias-datalake-hml	90fc3261cacdc61ff041b78bb43bf692004e2ecd	aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/27
+28	Operar conciliação FARMA em produção	codex/conciliacao-transferencias-hml	ecb3c996080c9e5af5cf5fc197e2efc242f78892	aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/28
+29	FarmaLíder: separar a homologação de Analytics e Meta Ads	codex/conciliacao-farma-producao	b416c52829ea12a0676925168c37ed00f51df702	aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/29
+30	FarmaLíder: recibos da conciliação e retomada de janelas Weni	codex/conciliacao-farma-producao	a226cfd21885ab3b89b35b986520d952383a3d98	aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/30
+31	FarmaLíder: publicação financeira Linux em homologação isolada	codex/farma-analytics-meta-hml	5911b8c6aaf9b4062943b2dbfc63e456336de6b2	aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/31
+32	Ampliar o piloto financeiro FarmaLíder para múltiplos recortes em homologação	codex/farma-piloto-financeiro-linux	28532b319e94a67943f5f1a2d2245b7c70cf10ab	aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/32
+33	Conferir mídia de Anúncios com a classificação da READY em homologação	codex/farma-analytics-meta-hml	36b4a138a7f174d15417fe1d0dc4f717fd7c94fb	aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/33
+34	Coordenar a aplicação avulsa da Recompra FarmaLíder entre Windows e Hub	codex/coordenacao-noturno-farma	e54656830fde342daecf9c6d00550f5e85135253	aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/34
+35	Preparar a identidade comercial do executor Linux do Hub	codex/farma-trava-recompra-windows	a56b6ac46914ead722b8be3efa7f50004871e46e	rascunho aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/35
+36	FarmaLíder: leitura integral dos cadastros em fluxo	codex/farma-recibos-e-reconferencia	5daaa3f67ac79f55173ba2a56e4efb80753d8110	rascunho aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/36
+37	FARMA: persistir páginas pendentes da leitura online	codex/farma-recibos-e-reconferencia	d4985f146ed7bba00c5c358a3e44d7c21bc0ed23	rascunho aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/37
+38	Integrar diretório e fila de histórico FARMA em homologação	work/historico-pendencias-3011	ef825923bd786f23cf2a1f6f99a2cd04fcae2a22	aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/38
+39	Consolidar migração FarmaLíder para o executor Linux do Hub	codex/farma-diretorio-e-fila-hml	16fedc45862b810fbdef28bb5761ffa22707d98e	aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/39
+40	Confirmar publicação diretamente no PostgreSQL após perda da resposta HTTP	codex/farmalider-integracao-linux	0f2582be2899238fc79a486ee2456ba5d2031238	aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/40
+41	FarmaLíder: conciliar Chats e histórico oficial no Hub	work/confirmacao-direta-postgresql-noturno	a688da253b7a205fe9508ca0bca67fcc8d5f61f2	aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/41
+42	FarmaLíder: promover conferência de pedidos em leitura para produção	codex/farmalider-conciliacao-hibrida	1ea6bb7bfdec79dc9e3bfa5927f73268a02c1f26	aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/42
+43	FarmaLíder: agendar Chats e validar Analytics, atribuição e CAC	work/farma-conferencia-producao	947f8316b997a8677e8d3e655ab68e03dd445aa1	aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/43
+44	FarmaLíder: atribuição recorrente na READY e recibos de leitura	codex/farma-coletas-agendadas	6305c81502ffa6d64cde6a1af8f2e76cb4c40b67	aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/44
+45	Transferências FarmaLíder: diagnosticar a entrega ao receptor por execução	codex/farma-atribuicao-recibos	05dade26d5e4cdae258012dd11cb623dcd934cca	aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/45
+46	Conferir marca, canal e WhatsApp por cartão no Meta Ads [skip release]	main	77237b4131b0acfc0556f20275dd6c4fb6fde074	aberto	https://github.com/felipetelesbarbosa/NexoFlow/pull/46

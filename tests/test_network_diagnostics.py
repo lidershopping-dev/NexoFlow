@@ -11,11 +11,26 @@ from weni_client import WeniClient, WeniError
 
 
 class NetworkDiagnosticTests(unittest.TestCase):
+    def test_timeout_phase_is_preserved_through_nested_proxy_errors(self):
+        for timeout, phase in (
+            (requests.exceptions.ConnectTimeout("private-marker"), "conexao"),
+            (requests.exceptions.ReadTimeout("private-marker"), "resposta"),
+            (TimeoutError("private-marker"), "indeterminada"),
+        ):
+            with self.subTest(phase=phase):
+                result = classify_network_failure(
+                    requests.exceptions.ProxyError(timeout)
+                )
+                self.assertEqual(result.category, "TIMEOUT")
+                self.assertEqual(result.phase, phase)
+                self.assertNotIn("private-marker", result.summary)
+
     def test_nested_proxy_codes_are_classified_without_disclosing_exception_text(self):
         for code, category in (
             (407, "PROXY_AUTENTICACAO"),
             (403, "PROXY_ACESSO_NEGADO"),
             (502, "PROXY_CONEXAO"),
+            (503, "PROXY_CONEXAO"),
         ):
             with self.subTest(code=code):
                 secret = "SENSITIVE_TEST_MARKER"
@@ -35,7 +50,7 @@ class NetworkDiagnosticTests(unittest.TestCase):
                 self.assertEqual(result.status, code)
                 self.assertNotIn(secret, result.summary)
                 self.assertNotIn("test.invalid", result.summary)
-                self.assertEqual(result.retryable, code == 502)
+                self.assertEqual(result.retryable, code in (502, 503))
 
     def test_tls_timeout_dns_and_refused_connections_are_distinct(self):
         for error, category in (
@@ -118,8 +133,8 @@ class NetworkDiagnosticTests(unittest.TestCase):
             ),
             patch.object(
                 diagnostico.secrets,
-                "GOOGLE_SPREADSHEET_ID",
-                "synthetic-sheet",
+                "ARMAZENAMENTO_BACKEND",
+                "postgres",
                 create=True,
             ),
             patch.object(
@@ -131,14 +146,9 @@ class NetworkDiagnosticTests(unittest.TestCase):
             patch.object(
                 diagnostico.secrets, "FARMALIDER_API_ENABLED", True, create=True
             ),
-            patch.object(
-                diagnostico,
-                "GOOGLE_CREDENTIALS_FILE",
-                Mock(**{"exists.return_value": True}),
-            ),
             patch.object(diagnostico, "WeniClient") as weni,
             patch.object(diagnostico, "FarmaliderClient") as farm,
-            patch.object(diagnostico, "GoogleSheetsStore"),
+            patch("ds_backend.client.Client.from_settings"),
             patch("builtins.print") as output,
         ):
             weni.return_value.test_connection.return_value = {"sample_count": 0}

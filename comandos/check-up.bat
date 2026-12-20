@@ -4,6 +4,10 @@ setlocal
 for %%I in ("%~dp0..") do set "NEXOFLOW_HOME=%%~fI"
 set "PYTHONPATH=%NEXOFLOW_HOME%;%NEXOFLOW_HOME%\app;%PYTHONPATH%"
 set "PYTHONIOENCODING=utf-8"
+set "PROFILE_LOG=logs"
+set "IMPORT_DIR=importacoes"
+if /i "%NEXOFLOW_PERFIL%"=="PET" set "PROFILE_LOG=logs\PET"
+if /i "%NEXOFLOW_PERFIL%"=="PET" set "IMPORT_DIR=importacoes\PET"
 cd /d "%NEXOFLOW_HOME%\"
 
 echo ==============================================
@@ -18,25 +22,18 @@ if not exist ".venv\Scripts\python.exe" (
     exit /b 1
 )
 
-echo [1/3] Verificando sintaxe...
-".venv\Scripts\python.exe" -m compileall -q -x "(\.venv|webhook_eventos|webhook_pedidos)" .
-if errorlevel 1 goto :erro
-
-echo [OK] Sintaxe.
-echo.
-echo [2/3] Executando testes...
+echo [1/2] Verificando componentes e dependências locais...
 ".venv\Scripts\python.exe" app\run_checkup_tests.py
 if errorlevel 1 goto :erro
 
 echo.
-echo [OK] Testes.
-echo.
-echo [3/3] Auditando consistência entre arquivos...
+echo [2/2] Auditando consistência entre arquivos...
 ".venv\Scripts\python.exe" app\auditar_consistencia.py
 if errorlevel 1 goto :erro
 
 echo.
-echo [OK] Código, testes e auditoria passaram.
+echo [OK] Componentes locais e auditoria passaram.
+echo [INFO] Testes completos de desenvolvimento são executados separadamente no CI.
 if not defined NEXOFLOW_LAUNCHER pause
 exit /b 0
 

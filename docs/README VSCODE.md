@@ -1,4 +1,4 @@
-# NexoFlow 1.0 — VS Code
+# NexoFlow 1.5.15 — VS Code
 
 Documentação de desenvolvimento e manutenção do **NexoFlow**.
 
@@ -23,10 +23,11 @@ Evite abrir apenas um arquivo `.py` isolado. O workspace deve ser a pasta raiz d
 `comandos/check-up.bat` executa:
 
 ```text
-[1/3] sintaxe
-[2/3] testes automatizados
-[3/3] auditoria de consistência
+[1/2] componentes, sintaxe pública e dependências locais
+[2/2] auditoria de consistência
 ```
+
+A suíte completa de desenvolvimento é executada separadamente no CI ou com `python app/run_checkup_tests.py --development-tests`. O check-up operacional verifica os componentes locais. O diagnóstico de conexões confere o acesso às APIs. Veja [Check-up](CHECK-UP.md).
 
 A auditoria verifica, entre outros pontos:
 
@@ -72,7 +73,7 @@ A concorrência é controlada:
 - existe um rate limiter global entre todos os workers;
 - cada thread possui sua própria `requests.Session`;
 - HTTP 429 ativa cooldown global e aumento adaptativo do intervalo;
-- taxa elevada de erros não recuperados pode acionar o circuit breaker.
+- falhas individuais permanecem pendentes e são resumidas por lote; falhas 5xx persistentes em consultas distintas podem abrir o circuito e interromper o acesso global.
 
 ## Latência e diagnóstico
 
@@ -160,9 +161,9 @@ O mutex `Local\NexoFlowOperationLock` impede Analytics, NexoFlow Weni, instalaç
 
 A rotina de write-back fica separada da sincronização analítica. `app/contact_enrichment.py` extrai apenas evidências conservadoras; `app/weni_update.py` monta e audita planos; `app/weni_client.py` concentra os endpoints. Nenhum novo campo pode ser escrito sem entrar em `ALLOWED_WRITE_FIELDS` e nos testes de auditoria.
 
-Antes de publicar o NexoFlow 1.0, valide especialmente que `audit_plans(plans)` aparece antes de `update_contact_fields`, que o checkpoint vem depois das escritas e que o dry-run não executa POST.
+Antes de publicar o NexoFlow 1.5.15, valide especialmente que `audit_plans(plans)` aparece antes de `update_contact_fields`, que o checkpoint vem depois das escritas e que o dry-run não executa POST.
 
-Mudanças em pedidos devem manter o enum de status -2 a 4, os nomes oficiais aceitos pelos normalizadores e a separação entre dados brutos da API e status efetivo na Weni/BI. Verifique a rechecagem de -2, -1, 0, 1 e 4 e a elegibilidade de vendas e `ultima_compra` para os status efetivos -2, -1, 0, 4, 1 e 2. Entre os estados documentados, somente 3 exclui a venda; cancelamento explícito ou pagamento 0/`_` força esse status. Toda nova carga deve consultar novamente os pedidos atuais no seu escopo. Para componentes do Looker baseados em `BI_Pedidos`, use `venda_valida = 1`; em `BI_Delivery_Pedidos`, use `venda_realizada = 1`. O contrato detalhado está em [docs/PEDIDOS.md](PEDIDOS.md).
+Mudanças em pedidos devem manter o enum de status -2 a 4, os nomes oficiais aceitos pelos normalizadores e a separação entre dados brutos da API e status efetivo na Weni/BI. Verifique a rechecagem de -2, -1, 0, 1 e 4 e a elegibilidade de vendas e `ultima_compra` para os status efetivos -2, -1, 0, 4, 1 e 2. Entre os estados documentados, somente 3 exclui a venda; cancelamento explícito ou pagamento 0/`_` força esse status. Toda nova carga deve consultar novamente os pedidos atuais no seu escopo. Para componentes do Data Studio baseados em `BI_Pedidos`, use `venda_valida = 1`; em `BI_Delivery_Pedidos`, use `venda_realizada = 1`. O contrato detalhado está em [docs/PEDIDOS.md](PEDIDOS.md).
 
 Depois de atualizar ou reinstalar uma instalação de validação, gere um novo dry-run completo com `comandos/atualizar_weni_carga_completa.bat`, revise o plano sob a política atual e só então confirme o apply. Execute depois `comandos/executar_carga_completa.bat` para recalcular o Analytics/BI.
 

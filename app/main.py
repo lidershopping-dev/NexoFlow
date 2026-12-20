@@ -1,17 +1,23 @@
 from __future__ import annotations
 
+import json
 import logging
 import math
 import os
 import sys
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from analytics import (
+    AD_FIELDS,
+    BI_ADS_COLUMNS,
+    BI_ORDERS_COLUMNS,
+    BI_SALES_COLUMNS,
+    ad_is_after_order,
     build_bi_ads_rows,
     build_bi_channel_records,
     build_bi_conversion_records,
@@ -30,9 +36,21 @@ from analytics import (
     prepare_full_load_quarter,
     validate_full_load_quarter,
 )
+from bi_postgres_client import (
+    open_publisher,
+    publish_other_looker_tables,
+    sales_scope,
+)
+from bi_postgres_contract import PublicationError
+from bi_preflight import (
+    BIContinuationPending,
+    Replacement,
+    check_replacements,
+    looker_replacements,
+)
 from config import (
-    FARMALIDER_BATCH_ERROR_ABORT_MIN_ERRORS,
-    FARMALIDER_BATCH_ERROR_ABORT_RATE,
+    FARMALIDER_BATCH_ERROR_WARN_MIN_ERRORS,
+    FARMALIDER_BATCH_ERROR_WARN_RATE,
     FARMALIDER_BATCH_SIZE,
     FARMALIDER_CACHE_CONFIRMED_HOURS,
     FARMALIDER_CACHE_NOT_FOUND_HOURS,
@@ -48,9 +66,12 @@ from farmalider_client import (
     FarmaliderError,
     FarmaliderUnavailableError,
 )
+from farmalider_customers import directory_for, enrichment, prepare_customers
 from farmalider_integration import (
     cliente_link_status,
+    cpf_cadastro_status,
     resolve_contact_order,
+    select_cliente_response,
     weni_customer_identity,
 )
 from google_sheets import GoogleSheetsStore
@@ -63,13 +84,97 @@ from observed_orders import (
     revalidate_observed_orders,
     verified_order_cancellation,
 )
-from pedido_utils import PENDING_ITEMS_STATUS
+from pedido_utils import (
+    PENDING_ITEMS_STATUS,
+    business_datetime_text,
+    business_order_datetime,
+)
 from product_scope import PHARMACY_SCOPE_VERSION
 from project_paths import load_private_settings
 from task_progress import TaskProgress, request_progress
+from versioning import CURRENT_VERSION as APP_VERSION
 from weni_client import WeniClient
 
 secrets = load_private_settings()
+
+
+def _sync_optional_native_meta(
+    store,
+    settings,
+    contacts,
+    orders,
+    items,
+    weni_contacts=None,
+    *,
+    customer_directory=None,
+) -> dict[str, Any]:
+    """Meta tem cursor próprio; falha isolada não invalida os pedidos confirmados."""
+    if not getattr(settings, "META_ADS_ENABLED", False):
+        return {"status": "desativado"}
+    from runtime_profile import scoped_path, segment
+
+    result: dict[str, Any]
+    try:
+        from meta_ads_native import sync_native_meta
+
+        result = sync_native_meta(
+            store,
+            settings,
+            segment=segment(),
+            contacts=contacts,
+            orders=orders,
+            items=items,
+            weni_contacts=weni_contacts,
+            customer_directory=customer_directory,
+        )
+    except Exception as exc:
+        # Não registrar str(exc): erros externos podem conter URLs e dados privados.
+        logging.error("Meta Ads: etapa isolada falhou; tipo=%s.", type(exc).__name__)
+        result = {"status": "falha", "error_type": type(exc).__name__}
+    logging.info("Meta Ads: resultado da etapa nativa=%s.", result.get("status"))
+    if "situacoes" in (conference := result.get("conferencia_conversas_anuncio", {})):
+        logging.info(
+            "Anúncios FARMA: Meta=%s; Weni=%s; situações=%s; pedidos distintos=%s.",
+            conference["conversas_meta_informadas"],
+            conference["conversas_weni_identificadas"],
+            conference["situacoes"],
+            conference["pedidos_comprovados_distintos"],
+        )
+    elif conference:
+        logging.warning(
+            "Anúncios FARMA: conferência pendente na etapa %s.", conference["etapa"]
+        )
+    if result.get("critical"):
+        logging.error(
+            "Meta Ads: falha crítica de autenticação/permissão; "
+            "confira a credencial local e ads_read. Demais etapas preservadas."
+        )
+    for error in result.get("errors", []):
+        logging.warning(
+            "Meta Ads: conta=%s; etapa=%s; tipo=%s; HTTP=%s; crítico=%s.",
+            error.get("account_id", ""),
+            error.get("stage", ""),
+            error.get("error_type", ""),
+            error.get("status_code"),
+            error.get("critical", False),
+        )
+    try:
+        from pathlib import Path
+
+        from dedup_io import save_private
+
+        save_private(
+            Path(__file__).resolve().parents[1]
+            / scoped_path("logs/privado/meta_ads_ultima_execucao.json"),
+            result,
+        )
+    except Exception as exc:
+        logging.warning(
+            "Meta Ads: não foi possível salvar diagnóstico; tipo=%s.",
+            type(exc).__name__,
+        )
+    return result
+
 
 Contact = dict[str, Any]
 Row = dict[str, str]
@@ -78,15 +183,15 @@ ClienteResult = tuple[str, str, str]
 TOKEN_PLACEHOLDER = "COLE_SEU_TOKEN_WENI_AQUI"
 FARMALIDER_TOKEN_PLACEHOLDER = "COLE_SEU_TOKEN_FARMALIDER_AQUI"
 SHEET_PLACEHOLDER = "COLE_O_ID_DA_PLANILHA_GOOGLE_AQUI"
-APP_VERSION = "1.0"
+
 PARTIAL_SYNC_EXIT_CODE = 3
 ORDER_API_FAILURES = frozenset(
     {
         "ERRO_API",
+        "ERRO_JSON_CLIENTE_API",
         "ERRO_RESPOSTA_CLIENTE_API",
         "CLIENTE_ID_INVALIDO_API",
         "CLIENTE_ID_DIVERGENTE_API",
-        "PEDIDO_NAO_ENCONTRADO_API",
         "ERRO_RESPOSTA_PEDIDO_API",
         "PEDIDO_ID_INVALIDO_API",
         "PEDIDO_ID_DIVERGENTE_API",
@@ -112,8 +217,11 @@ class ClienteValidationStats:
     cache_reused: int = 0
     confirmed: int = 0
     not_found: int = 0
+    without_order: int = 0
     invalid: int = 0
+    invalid_registration: int = 0
     api_errors: int = 0
+    cadastral_fields_filled: int = 0
     prior_details_retained: int = 0
     http_requests: int = 0
     retries: int = 0
@@ -173,16 +281,17 @@ def _apply_request_metrics(
 
 def validate_configuration() -> None:
     weni_token = str(getattr(secrets, "WENI_API_TOKEN", "")).strip()
-    spreadsheet_id = str(getattr(secrets, "GOOGLE_SPREADSHEET_ID", "")).strip()
 
     if not weni_token or weni_token == TOKEN_PLACEHOLDER:
         raise RuntimeError(
             "Cole o token da Weni em secrets_config.py antes de executar."
         )
-    if not spreadsheet_id or spreadsheet_id == SHEET_PLACEHOLDER:
-        raise RuntimeError(
-            "Cole o ID da planilha Google em secrets_config.py antes de executar."
-        )
+    from ds_backend.client import enabled as postgres_enabled
+
+    if not postgres_enabled(secrets):
+        from ds_backend.contract import reject_google_sheets
+
+        reject_google_sheets()
 
 
 def load_farmalider_settings() -> FarmaliderSettings:
@@ -193,7 +302,7 @@ def load_farmalider_settings() -> FarmaliderSettings:
     return FarmaliderSettings(
         enabled=bool(getattr(secrets, "FARMALIDER_API_ENABLED", True)),
         token=token,
-        use_hml=bool(getattr(secrets, "FARMALIDER_USE_HML", False)),
+        use_hml=False,
     )
 
 
@@ -224,6 +333,139 @@ def _completion_controls(
     }
 
 
+def _log_final_summary(
+    *,
+    total_elapsed,
+    contact_counts,
+    order_counts,
+    item_counts,
+    cliente_stats,
+    order_stats,
+    completion_controls,
+    full_quarter,
+    native_meta_result,
+    destination,
+    historical_publication=None,
+    pg_publication=None,
+):
+    """Apresenta resultados confirmados e a retomada de cada fonte separadamente."""
+    native_partial = bool(native_meta_result.get("partial")) or (
+        native_meta_result.get("status") == "falha"
+    )
+    history_partial = bool((historical_publication or {}).get("partial"))
+    primary_partial = bool(
+        cliente_stats.api_errors
+        or order_stats.api_errors
+        or history_partial
+        or bool(pg_publication and pg_publication.get("simulated"))
+    )
+    log_result = logging.warning if primary_partial or native_partial else logging.info
+    log_result("=== Resumo final Analytics | duração=%.2fs ===", total_elapsed)
+    logging.info("--- CONFIRMADO NESTA CARGA ---")
+    logging.info(
+        "Contatos gravados: novos=%s; atualizados=%s; sem mudança=%s.",
+        *contact_counts,
+    )
+    logging.info("Pedidos gravados: novos=%s; atualizados=%s.", *order_counts)
+    logging.info("Itens gravados: novos=%s; atualizados=%s.", *item_counts)
+    logging.info("--- STATUS E PRÓXIMA CARGA ---")
+    if pg_publication:
+        logging.info(
+            "BI_Itens PostgreSQL: %s; lotes=%s. BI_Itens Sheets preservada.",
+            "simulada, sem avanço de checkpoint"
+            if pg_publication.get("simulated")
+            else "confirmada no banco",
+            len(pg_publication.get("receipts", [])),
+        )
+    if primary_partial and not (
+        cliente_stats.api_errors or order_stats.api_errors or history_partial
+    ):
+        logging.warning(
+            "BI_Itens PostgreSQL em simulação: publicação não confirmada; checkpoint mantido."
+        )
+    elif primary_partial:
+        logging.warning(
+            "FarmaLíder para revalidar: consultas de clientes=%s; pedidos=%s. "
+            "As gravações confirmadas foram preservadas.",
+            cliente_stats.api_errors,
+            order_stats.api_errors,
+        )
+    else:
+        logging.info(
+            "Analytics principal: concluído; consultas FarmaLíder sem falhas pendentes."
+        )
+    if "ultima_sincronizacao_sucesso_utc" in completion_controls:
+        logging.info("Checkpoint principal: avançado; próxima carga segue incremental.")
+    elif primary_partial:
+        logging.warning(
+            "Checkpoint principal: mantido para a próxima carga revalidar as consultas pendentes."
+        )
+    elif full_quarter is not None:
+        logging.info(
+            "Checkpoint principal: mantido até concluir as quatro partes da carga completa."
+        )
+    if history_partial:
+        logging.warning(
+            "Cinco fontes históricas: publicação pendente; lotes preservados. Consulte a revisão automática e retome pelo Analytics."
+        )
+    elif (historical_publication or {}).get("status") == "conferida":
+        logging.info("Cinco fontes históricas: publicação e conferência concluídas.")
+    elif (historical_publication or {}).get("status") == "desativado":
+        logging.info(
+            "Cinco fontes históricas: automação desativada no perfil; não publicadas nesta execução."
+        )
+    if native_meta_result.get("status") == "desativado":
+        logging.info("Meta Ads: desativado nesta carga.")
+    elif native_partial:
+        if native_meta_result.get("status") == "schema_pendente":
+            logging.warning(
+                "Meta Ads: estrutura pendente em %s; confira o diagnóstico privado da etapa.",
+                destination,
+            )
+        elif native_meta_result.get("critical"):
+            logging.error(
+                "Meta Ads: falha crítica da etapa; confira credenciais, permissões e diagnóstico privado."
+            )
+        else:
+            logging.warning(
+                "Meta Ads: consulta ou gravação pendente; confira o diagnóstico privado da etapa."
+            )
+        logging.warning(
+            "Meta Ads usa cursor próprio; as contas e etapas pendentes serão revalidadas na próxima carga."
+        )
+    else:
+        logging.info("Meta Ads: etapa concluída.")
+    if reconciliation := native_meta_result.get("reconciliacao_pedidos_weni"):
+        logging.info(
+            "Meta Ads e Weni: pedidos válidos no recorte de contatos=%s; "
+            "no resumo calculado=%s. "
+            "Motivos e pedidos no diagnóstico privado da etapa.",
+            reconciliation["pedidos_validos"],
+            reconciliation["pedidos_no_resumo"],
+        )
+    meta_writes = native_meta_result.get("summary") or {}
+    if meta_writes:
+        logging.info(
+            "Meta Ads gravado em tabelas concluídas: novas linhas=%s; atualizadas=%s; sem mudança=%s.",
+            meta_writes.get("inserted", 0),
+            meta_writes.get("updated", 0),
+            meta_writes.get("unchanged", 0),
+        )
+        pending_confirmed = sum(
+            table.get("confirmed_rows", 0)
+            for table in meta_writes.get("tables", {}).values()
+            if table.get("pending")
+        )
+        if pending_confirmed:
+            logging.info(
+                "Meta Ads: linhas confirmadas em tabelas ainda pendentes=%s; a próxima carga revalida o restante.",
+                pending_confirmed,
+            )
+    if not primary_partial and not native_partial:
+        logging.info("Sincronização concluída com sucesso em %.2fs.", total_elapsed)
+    return primary_partial or native_partial
+
+
 def contact_has_cpf(contact: Contact) -> bool:
     fields = contact.get("fields")
     if not isinstance(fields, dict):
@@ -244,7 +486,7 @@ def split_contacts(
         if contact_has_cpf(contact):
             with_cpf.append(contact)
 
-    # Desde o NexoFlow 1.0 o Analytics preserva todos os contatos retornados pela Weni.
+    # O Analytics preserva todos os contatos retornados pela Weni.
     # Consulta CPFs válidos primeiro e depois os demais informados. Pedidos podem ser
     # recuperados para estes contatos mesmo quando ultimo_pedido está vazio.
     return relevant, with_cpf, list(contacts)
@@ -272,19 +514,36 @@ def _query_cliente(
     farm_client: FarmaliderClient,
     response_cache: dict[str, dict[str, Any] | list[dict[str, Any]] | None]
     | None = None,
+    cadastro_responses: dict | None = None,
 ) -> ClienteResult:
+    from farmalider_client import FarmaliderLookupError
+
     try:
-        api_cliente = farm_client.get_cliente_by_cpf(cpf)
-        if response_cache is not None:
+        directory = directory_for(farm_client)
+        local = bool(directory is not None and directory.candidates(cpf))
+        complete = bool(directory is not None and directory.has_latest_snapshot(cpf))
+        api_cliente = (
+            farm_client.get_cliente_cadastro_by_cpf(cpf)
+            if local and not complete
+            else farm_client.get_cliente_by_cpf(cpf)
+        )
+        if local and not complete:
+            if cadastro_responses is not None:
+                cadastro_responses[cpf] = api_cliente
+        elif response_cache is not None:
             response_cache[cpf] = api_cliente
-        return cliente_link_status(cpf, api_cliente)
+        return select_cliente_response(cpf, api_cliente, customer_directory=directory)[
+            0
+        ]
     except (FarmaliderAuthError, FarmaliderUnavailableError):
         raise
     except FarmaliderBadRequestError:
         return "CPF_REJEITADO_API", "", ""
+    except FarmaliderLookupError as exc:
+        return exc.code, "", ""
     except FarmaliderError:
-        # O erro individual vira status. Se a taxa de falha do lote subir
-        # demais, validate_contacts interrompe a carga antes de gravar.
+        # Falha individual permanece pendente; somente autenticação ou circuito
+        # indisponível interrompe a consulta global.
         return "ERRO_API", "", ""
 
 
@@ -319,6 +578,7 @@ def _preserve_cliente_on_api_error(
             "CPF_CONFIRMADO",
             "CPF_INVALIDO_ENCONTRADO",
             "ERRO_API",
+            "SEM_PEDIDO_API",
         }
     ):
         return False
@@ -410,6 +670,8 @@ def validate_contacts(
     """
     stats = ClienteValidationStats()
     started = time.monotonic()
+    prepare_customers(farm_client, len(rows))
+    cadastro_responses: dict = {}
     rows_by_cpf: dict[str, list[Row]] = {}
 
     for row in rows:
@@ -419,8 +681,13 @@ def validate_contacts(
         row["farmalider_cliente_id"] = ""
         row["farmalider_cliente_nome"] = ""
 
-        if not cpf:
-            row["farmalider_cliente_status"] = "CPF_NAO_INFORMADO"
+        cadastro_status = cpf_cadastro_status(row.get("cpf", ""))
+        if cadastro_status:
+            row["farmalider_cliente_status"] = cadastro_status
+            if cadastro_status == "CPF_INVALIDO_CADASTRO":
+                stats.invalid_registration += 1
+            if cpf and cliente_lookup_status_by_cpf is not None:
+                cliente_lookup_status_by_cpf[cpf] = cadastro_status
             continue
 
         if farm_client is None:
@@ -521,9 +788,8 @@ def validate_contacts(
                         len(batch),
                     )
                     batch_errors = 0
-                    batch_completed = 0
-                    # Evaluate complete, bounded sub-batches. The first responses
-                    # to finish may be fast failures while successful calls are slow.
+                    # Sub-lotes limitam o trabalho em voo e permitem cancelar pendentes
+                    # quando houver falha global de autenticação ou circuito aberto.
                     for chunk_start in range(0, len(batch), 100):
                         chunk = batch[chunk_start : chunk_start + 100]
                         futures = {
@@ -532,6 +798,7 @@ def validate_contacts(
                                 cpf,
                                 farm_client,
                                 response_cache,
+                                cadastro_responses,
                             ): cpf
                             for cpf in chunk
                         }
@@ -551,62 +818,31 @@ def validate_contacts(
                                 cliente_lookup_status_by_cpf[cpf] = result[0]
                             completed += 1
                             progress.advance()
-                            batch_completed += 1
-                            if result[0] == "ERRO_API":
+                            if result[0].startswith("ERRO_"):
                                 batch_errors += 1
-                                contact_refs = (
-                                    sorted(
-                                        {
-                                            farm_client.weni_contact_diagnostic_ref(
-                                                str(row["contact_uuid"])
-                                            )
-                                            for row in rows_by_cpf[cpf]
-                                            if row.get("contact_uuid")
-                                        }
-                                    )
-                                    if isinstance(farm_client, FarmaliderClient)
-                                    else []
-                                )
-                                lookup_ref = (
-                                    farm_client.cpf_diagnostic_ref(cpf)
-                                    if isinstance(farm_client, FarmaliderClient)
-                                    else "-"
-                                )
-                                logging.warning(
-                                    "FarmaLíder cliente/cpf [consulta %s]: falha para %s "
-                                    "contato(s) Weni; contato_ref=%s%s.",
-                                    lookup_ref,
-                                    len(rows_by_cpf[cpf]),
-                                    ",".join(contact_refs[:3]) or "indisponivel",
-                                    ",..." if len(contact_refs) > 3 else "",
-                                )
 
-                        if (
-                            batch_completed >= 100
-                            and batch_errors >= FARMALIDER_BATCH_ERROR_ABORT_MIN_ERRORS
-                            and batch_errors / batch_completed
-                            >= FARMALIDER_BATCH_ERROR_ABORT_RATE
-                        ):
-                            raise FarmaliderError(
-                                "FarmaLíder apresentou taxa elevada de erros no lote "
-                                f"{batch_number}/{total_batches}: "
-                                f"{batch_errors}/{batch_completed} consultas concluídas "
-                                f"({batch_errors / batch_completed:.1%}). "
-                                "Carga interrompida antes de atualizar contatos "
-                                "e pedidos no Google Sheets."
-                            )
-
+                    batch_reasons = Counter(cache[cpf][0] for cpf in batch)
+                    logging.info(
+                        "FarmaLíder: resultado do lote %s/%s | consultas=%s | resultados=%s.",
+                        batch_number,
+                        total_batches,
+                        len(batch),
+                        dict(sorted(batch_reasons.items())),
+                    )
                     error_rate = batch_errors / len(batch) if batch else 0.0
                     if (
-                        batch_errors >= FARMALIDER_BATCH_ERROR_ABORT_MIN_ERRORS
-                        and error_rate >= FARMALIDER_BATCH_ERROR_ABORT_RATE
+                        batch_errors >= FARMALIDER_BATCH_ERROR_WARN_MIN_ERRORS
+                        and error_rate >= FARMALIDER_BATCH_ERROR_WARN_RATE
                     ):
-                        raise FarmaliderError(
-                            "FarmaLíder apresentou taxa elevada de erros no lote "
-                            f"{batch_number}/{total_batches}: "
-                            f"{batch_errors}/{len(batch)} "
-                            f"({error_rate:.1%}). Carga interrompida antes da "
-                            "atualização de contatos e pedidos no Google Sheets."
+                        logging.warning(
+                            "FarmaLíder: lote %s/%s com %s/%s consultas pendentes "
+                            "(%.1f%%). Os demais resultados serão preservados; "
+                            "a carga continua sem validar os registros que falharam.",
+                            batch_number,
+                            total_batches,
+                            batch_errors,
+                            len(batch),
+                            error_rate * 100,
                         )
 
                     elapsed = max(time.monotonic() - started, 0.001)
@@ -644,15 +880,33 @@ def validate_contacts(
             query_result = cache.get(cpf, ("ERRO_API", "", ""))
             for row in cpf_rows:
                 result = query_result
-                if not is_valid_cpf(cpf) and cpf in response_cache:
+                if not is_valid_cpf(cpf) and (
+                    cpf in response_cache or cpf in cadastro_responses
+                ):
                     identity = (identity_by_uuid or {}).get(
                         str(row.get("contact_uuid") or ""), row
                     )
                     result = cliente_link_status(
-                        cpf, response_cache[cpf], weni_identity=identity
+                        cpf,
+                        cadastro_responses.get(cpf, response_cache.get(cpf)),
+                        weni_identity=identity,
+                        customer_directory=directory_for(farm_client),
                     )
                 _apply_cliente_result(row, result)
-                if result[0] == "ERRO_API" and _preserve_cliente_on_api_error(
+                directory = directory_for(farm_client)
+                if directory is not None and result[0] in {
+                    "CPF_CONFIRMADO",
+                    "CPF_INVALIDO_ENCONTRADO",
+                }:
+                    customer = directory.by_id.get(result[1])
+                    captured = business_order_datetime(sync_time)
+                    if customer and captured:
+                        additions = enrichment(row, customer, captured.date())
+                        row.update(additions)
+                        stats.cadastral_fields_filled += len(additions)
+                if (
+                    result[0].startswith("ERRO_") or result[0] == "SEM_PEDIDO_API"
+                ) and _preserve_cliente_on_api_error(
                     row,
                     existing_by_uuid,
                 ):
@@ -664,7 +918,7 @@ def validate_contacts(
         stats.api_errors = sum(
             len(rows_by_cpf[cpf])
             for cpf, result in cache.items()
-            if result[0] == "ERRO_API"
+            if result[0].startswith("ERRO_")
         )
 
     for row in rows:
@@ -673,6 +927,8 @@ def validate_contacts(
             stats.confirmed += 1
         elif status == "CPF_NAO_ENCONTRADO":
             stats.not_found += 1
+        elif status == "SEM_PEDIDO_API":
+            stats.without_order += 1
         if normalize_cpf(row.get("cpf")) and not is_valid_cpf(row.get("cpf")):
             stats.invalid += 1
 
@@ -688,6 +944,17 @@ def validate_contacts(
     if stats.invalid:
         logging.info(
             "FarmaLíder: identidade de contatos com CPF inválido: %s.", identity_counts
+        )
+    if stats.invalid_registration:
+        logging.info(
+            "FarmaLíder: %s contato(s) com CPF inválido no cadastro; "
+            "nenhuma consulta enviada para esses valores. Originais preservados.",
+            stats.invalid_registration,
+        )
+    if stats.cadastral_fields_filled:
+        logging.info(
+            "FarmaLíder: %s campo(s) ausente(s) preenchido(s) pelo cadastro do segmento; dados existentes preservados.",
+            stats.cadastral_fields_filled,
         )
     stats.elapsed_seconds = time.monotonic() - started
     return stats
@@ -790,21 +1057,13 @@ def build_orders(
                 "",
             ) or order.get("farmalider_cliente_id", "")
 
-            for key in (
-                "primeiro_anuncio_origem",
-                "primeiro_anuncio_id",
-                "primeiro_anuncio_titulo",
-                "primeiro_anuncio_data",
-                "primeiro_anuncio_tipo_campanha",
-                "primeiro_anuncio_canal_destino",
-                "ultimo_anuncio_origem",
-                "ultimo_anuncio_id",
-                "ultimo_anuncio_titulo",
-                "ultimo_anuncio_data",
-                "ultimo_anuncio_tipo_campanha",
-                "ultimo_anuncio_canal_destino",
-            ):
+            for key in AD_FIELDS:
                 order[key] = contact_row.get(key, "")
+            for prefix in ("primeiro_anuncio_", "ultimo_anuncio_"):
+                if ad_is_after_order(order, prefix):
+                    for key in AD_FIELDS:
+                        if key.startswith(prefix):
+                            order[key] = ""
 
             pedido_id = order.get("pedido_id", "").strip()
             for item in items:
@@ -866,9 +1125,14 @@ def main() -> int:
     configure_logging()
     farm_client: FarmaliderClient | None = None
     sheets: GoogleSheetsStore | None = None
+    pg_publisher = None
 
     try:
         validate_configuration()
+        from analytics_history_sync import requested_period
+        from runtime_profile import segment
+
+        requested_period(secrets, datetime.now(UTC), segment())
         force_full = os.getenv("FORCE_FULL_SYNC", "").strip() == "1"
         full_quarter: int | None = None
         raw_quarter = os.getenv("FULL_SYNC_QUARTER", "").strip()
@@ -887,6 +1151,15 @@ def main() -> int:
         if full_quarter is not None:
             validate_full_load_quarter(part=full_quarter, component="analytics")
 
+        from ds_backend.client import backend_label
+        from ds_backend.client import enabled as postgres_enabled
+
+        postgres = postgres_enabled(secrets)
+        destination = backend_label(postgres)
+        pg_publisher = None if postgres else open_publisher(secrets)
+        if pg_publisher is not None:
+            pg_publisher.start()
+
         total_started_monotonic = time.monotonic()
         sync_started = datetime.now(UTC)
         sync_time = utc_iso(sync_started)
@@ -897,16 +1170,28 @@ def main() -> int:
             os.getenv("NEXOFLOW_BI_INICIO") or None,
             os.getenv("NEXOFLOW_BI_FIM") or None,
         )
-        logging.info("Iniciando sincronização Weni → FarmaLíder → Google Sheets.")
+        logging.info(
+            "Iniciando sincronização Weni → FarmaLíder → %s.",
+            destination,
+        )
 
-        spreadsheet_id = str(getattr(secrets, "GOOGLE_SPREADSHEET_ID", "")).strip()
         weni_token = str(getattr(secrets, "WENI_API_TOKEN", "")).strip()
         farm_settings = load_farmalider_settings()
         farm_client = open_farmalider_client(farm_settings)
         sheets_started = time.monotonic()
-        sheets = GoogleSheetsStore(spreadsheet_id)
+        from ds_backend.runtime import open_store
+
+        sheets = open_store(secrets, GoogleSheetsStore)
+        from weni_insights import enabled as insights_enabled
+        from weni_insights import publish_configured
+
+        if postgres and insights_enabled(secrets):
+            logging.info(
+                "Insights FARMA: %d recibos confirmados.",
+                publish_configured(secrets, sheets.client),
+            )
         logging.info(
-            "Google Sheets inicializado em %.2fs.",
+            f"{destination} inicializado em %.2fs.",
             time.monotonic() - sheets_started,
         )
 
@@ -928,12 +1213,8 @@ def main() -> int:
         elif last_success is not None:
             after = last_success - timedelta(minutes=SYNC_OVERLAP_MINUTES)
             logging.info(
-                "Sincronização incremental desde %s UTC | horário local=%s "
-                "(%s min de sobreposição).",
-                utc_iso(after),
-                after.astimezone(ZoneInfo("America/Belem")).isoformat(
-                    timespec="seconds"
-                ),
+                "Sincronização incremental desde %s (%s min de sobreposição).",
+                business_datetime_text(after),
                 SYNC_OVERLAP_MINUTES,
             )
         else:
@@ -944,7 +1225,7 @@ def main() -> int:
         # São APIs independentes, então a latência de uma fica escondida pela outra.
         with ThreadPoolExecutor(
             max_workers=1,
-            thread_name_prefix="sheets-preload",
+            thread_name_prefix="storage-preload",
         ) as preload_executor:
             preload_base = force_full or after is None
             base_snapshot_future = (
@@ -962,6 +1243,7 @@ def main() -> int:
             finally:
                 weni_client.close()
             contacts_api_total = len(contacts)
+            all_weni_contacts = contacts
             quarter_context: dict[str, Any] | None = None
             if full_quarter is not None:
                 quarter_context = prepare_full_load_quarter(
@@ -1022,7 +1304,13 @@ def main() -> int:
                 ),
             )
 
-            if not force_full and after is not None and not contacts_to_process:
+            prepare_customers(farm_client, None)
+            if (
+                not force_full
+                and after is not None
+                and not contacts_to_process
+                and farm_client is None
+            ):
                 sheets.set_controls(
                     {
                         "ultima_sincronizacao_sucesso_utc": utc_iso(sync_started),
@@ -1039,11 +1327,14 @@ def main() -> int:
                     "consultar FarmaLíder ou recalcular métricas."
                 )
                 logging.info(
-                    "Google Sheets: requisições HTTP da execução: leituras=%s | escritas=%s | total=%s.",
+                    f"{destination}: requisições HTTP da execução: leituras=%s | escritas=%s | total=%s.",
                     request_stats["reads"],
                     request_stats["writes"],
                     request_stats["total"],
                 )
+                from ds_backend.runtime import complete as complete_storage
+
+                complete_storage(sheets)
                 return 0
 
             # Uma única leitura integral alimenta cache FarmaLíder incremental,
@@ -1089,7 +1380,7 @@ def main() -> int:
 
         contacts_sheets_started = time.monotonic()
         logging.info(
-            "Google Sheets: etapa 1/4 - Base_Contatos + Historico_Alteracoes (%s contatos).",
+            f"{destination}: etapa 1/4 - Base_Contatos + Historico_Alteracoes (%s contatos).",
             len(normalized),
         )
         contact_result = sheets.upsert_contacts_detailed(
@@ -1098,12 +1389,12 @@ def main() -> int:
         )
         inserted, updated = contact_result.inserted, contact_result.updated
         logging.info(
-            "Google Sheets: etapa 1/4 - Base_Contatos finalizada; histórico receberá somente %s contato(s) com mudança real.",
+            f"{destination}: etapa 1/4 - Base_Contatos finalizada; histórico receberá somente %s contato(s) com mudança real.",
             len(contact_result.changed_records),
         )
         sheets.append_history(contact_result.changed_records, existing_uuids)
         logging.info(
-            "Google Sheets: contatos + histórico em %.2fs.",
+            f"{destination}: contatos + histórico em %.2fs.",
             time.monotonic() - contacts_sheets_started,
         )
 
@@ -1141,6 +1432,51 @@ def main() -> int:
             pedido_responses_by_id=pedido_responses_by_id,
         )
         order_rows, item_rows = observed.orders, observed.items
+        from customer_observations import acknowledge, history_rows, merge_history
+        from farmalider_customers import directory_for
+
+        history_receipts = []
+        if directory_for(farm_client) is not None:
+            history_orders, history_items, history_receipts = history_rows(
+                all_weni_contacts,
+                existing_orders,
+                captured_at=sync_time,
+                quarter=full_quarter,
+                existing_items=existing_order_items,
+            )
+            before = len(order_rows)
+            order_rows, item_rows = merge_history(
+                order_rows, item_rows, history_orders, history_items, existing_orders
+            )
+            order_stats.confirmed_api = sum(
+                row.get("status_confirmacao", "").startswith("CONFIRMADO_API")
+                for row in order_rows
+            )
+            logging.info(
+                "Histórico observado da API: %s pedidos recuperados; canal de compra não inferido.",
+                len(order_rows) - before,
+            )
+        from order_history_store import analytics_history
+
+        order_rows, item_rows, paginated_history = analytics_history(
+            farm_client,
+            all_weni_contacts,
+            order_rows,
+            item_rows,
+            now=sync_time,
+            settings=secrets,
+        )
+        if paginated_history is not None:
+            logging.info(
+                "Histórico paginado: recebidos=%s; pendências=%s; extração=%s.",
+                paginated_history["received"],
+                paginated_history["pendencias"],
+                paginated_history["status"],
+            )
+            if paginated_history["status"] != "extraida" or (
+                not postgres and paginated_history["pendencias"]
+            ):
+                order_stats.api_errors += 1
         order_stats.api_errors += observed.api_errors
         order_stats.pending_without_items = len(
             {
@@ -1161,7 +1497,7 @@ def main() -> int:
             _apply_request_metrics(cliente_stats, farm_client.metrics_snapshot())
 
         postprocess_started = time.monotonic()
-        logging.info("Google Sheets: etapa 2/4 - Pedidos e itens.")
+        logging.info(f"{destination}: etapa 2/4 - Pedidos e itens.")
         order_result, item_result = sheets.upsert_pharmacy_orders(order_rows, item_rows)
         scope_pending = (
             sheets.get_control("escopo_farmacia_versao") != PHARMACY_SCOPE_VERSION
@@ -1178,11 +1514,11 @@ def main() -> int:
         items_inserted = item_result.inserted
         items_updated = item_result.updated
 
-        logging.info("Google Sheets: etapa 3/4 - Métricas de contatos e anúncios.")
+        logging.info(f"{destination}: etapa 3/4 - Métricas de contatos e anúncios.")
         ad_metrics = build_daily_metrics(contact_result.final_records)
         sheets.replace_metrics(ad_metrics)
 
-        logging.info("Google Sheets: etapa 4/4 - Métricas de vendas e fechamento.")
+        logging.info(f"{destination}: etapa 4/4 - Métricas de vendas e fechamento.")
         all_order_records = pharmacy_scope.orders
         all_item_records = pharmacy_scope.items
         if scope_pending:
@@ -1193,14 +1529,14 @@ def main() -> int:
         sheets.replace_sales_metrics(sales_metrics)
         sales_metrics_count = len(sales_metrics)
         logging.info(
-            "Google Sheets: pedidos + métricas em %.2fs.",
+            f"{destination}: pedidos + métricas em %.2fs.",
             time.monotonic() - postprocess_started,
         )
 
-        # Camada BI pronta para o Looker Studio. As abas são mantidas pelo próprio
+        # Camada BI pronta para o Data Studio. As abas são mantidas pelo próprio
         # Analytics para que o relatório não precise recalcular regras de negócio.
         bi_started = time.monotonic()
-        logging.info("Google Sheets: camada BI/Looker Studio - iniciando 7 tabelas.")
+        logging.info(f"{destination}: camada BI/Data Studio - iniciando 7 tabelas.")
         bi_summary = build_bi_summary_record(
             contact_result.final_records,
             all_order_records,
@@ -1209,7 +1545,7 @@ def main() -> int:
             updated_at=sync_time,
         )
         sheets.upsert_bi_summary(bi_summary)
-        logging.info("Google Sheets: BI 1/7 - BI_Resumo_Diario atualizado.")
+        logging.info(f"{destination}: BI 1/7 - BI_Resumo_Diario atualizado.")
 
         bi_channels = build_bi_channel_records(
             contact_result.final_records,
@@ -1217,7 +1553,7 @@ def main() -> int:
             updated_at=sync_time,
         )
         sheets.upsert_bi_channels(bi_channels)
-        logging.info("Google Sheets: BI 2/7 - BI_Canais atualizado.")
+        logging.info(f"{destination}: BI 2/7 - BI_Canais atualizado.")
 
         bi_conversion = build_bi_conversion_records(
             contact_result.final_records,
@@ -1226,7 +1562,7 @@ def main() -> int:
             updated_at=sync_time,
         )
         sheets.upsert_bi_conversion(bi_conversion)
-        logging.info("Google Sheets: BI 3/7 - BI_Conversao atualizado.")
+        logging.info(f"{destination}: BI 3/7 - BI_Conversao atualizado.")
 
         bi_sales = build_bi_sales_rows(
             all_order_records,
@@ -1234,26 +1570,18 @@ def main() -> int:
             snapshot_date=bi_snapshot_date,
             updated_at=sync_time,
         )
-        sheets.replace_bi_sales(bi_sales)
-        logging.info("Google Sheets: BI 4/7 - BI_Vendas atualizado.")
-
         bi_ads = build_bi_ads_rows(
             contact_result.final_records,
             all_order_records,
             snapshot_date=bi_snapshot_date,
             updated_at=sync_time,
         )
-        sheets.replace_bi_ads(bi_ads)
-        logging.info("Google Sheets: BI 5/7 - BI_Ads atualizado.")
-
         bi_orders = build_bi_order_rows(
             contact_result.final_records,
             all_order_records,
             all_item_records,
             updated_at=sync_time,
         )
-        sheets.replace_bi_orders(bi_orders)
-        logging.info("Google Sheets: BI 6/7 - BI_Pedidos atualizado.")
         history_started = (
             sheets.get_control("historico_observado_desde") or bi_snapshot_date
         )
@@ -1267,7 +1595,39 @@ def main() -> int:
             period_end=looker_end,
             history_observed_since=history_started,
         )
-        sheets.replace_looker_tables(looker_tables)
+        pg_publication = None
+        if pg_publisher is not None:
+            pg_publication = pg_publisher.publish(
+                looker_tables["BI_Itens"],
+                sales_scope(all_order_records + order_rows, looker_tables["BI_Itens"]),
+                complete=not (
+                    cliente_stats.api_errors
+                    or order_stats.api_errors
+                    or order_stats.pending_without_items
+                    or order_stats.parse_errors
+                    or full_quarter not in (None, 4)
+                ),
+            )
+        skipped_bi = {"BI_Itens"} if pg_publisher is not None else set()
+        check_replacements(
+            sheets,
+            [
+                Replacement(sheets.bi_sales, BI_SALES_COLUMNS, len(bi_sales)),
+                Replacement(sheets.bi_ads, BI_ADS_COLUMNS, len(bi_ads)),
+                Replacement(sheets.bi_orders, BI_ORDERS_COLUMNS, len(bi_orders)),
+                *looker_replacements(sheets, looker_tables, skip_tables=skipped_bi),
+            ],
+        )
+        sheets.replace_bi_sales(bi_sales)
+        logging.info(f"{destination}: BI 4/7 - BI_Vendas atualizado.")
+        sheets.replace_bi_ads(bi_ads)
+        logging.info(f"{destination}: BI 5/7 - BI_Ads atualizado.")
+        sheets.replace_bi_orders(bi_orders)
+        logging.info(f"{destination}: BI 6/7 - BI_Pedidos atualizado.")
+        if skipped_bi:
+            publish_other_looker_tables(sheets, looker_tables)
+        else:
+            sheets.replace_looker_tables(looker_tables)
         sheets.set_controls(
             {
                 "historico_observado_desde": history_started,
@@ -1278,10 +1638,58 @@ def main() -> int:
         # The ordinary Analytics load does not create these tabs or infer new ticket tags.
         sheets.refresh_delivery_bi(all_order_records, create=False)
 
+        from analytics_history_sync import run as publish_history
+        from meta_ads_native import commercial_attribution_enabled
+
+        historical_publication = None
+        if getattr(secrets, "META_ADS_ENABLED", False) and commercial_attribution_enabled(
+            sheets, segment()
+        ):
+            historical_publication = publish_history(
+                secrets, storage=sheets, collection=paginated_history
+            )
+
+        native_meta_result = _sync_optional_native_meta(
+            sheets,
+            secrets,
+            contact_result.final_records,
+            all_order_records,
+            all_item_records,
+            all_weni_contacts,
+            customer_directory=directory_for(farm_client),
+        )
+
+        if getattr(secrets, "META_ADS_DESTINOS_FILE", "") and native_meta_result.get("status") != "concluido":
+            from ds_backend.contract import StorageError
+            raise StorageError("DS_DESTINOS_PUBLICACAO_INCOMPLETA")
+
+        if historical_publication is None:
+            historical_publication = (
+                publish_history(secrets, storage=sheets, collection=paginated_history)
+                if postgres
+                else publish_history(secrets)
+            )
+
+        if postgres and paginated_history and paginated_history["pendencias"]:
+            total_issues = paginated_history["pendencias"]
+            preserved = historical_publication.get("preserved_descriptions", 0)
+            logging.info(
+                "Histórico paginado: pendências acumuladas=%s; fechamentos herdados "
+                "preservados com diferença de descrição=%s.",
+                total_issues,
+                preserved,
+            )
+            if "blocking_reasons" not in historical_publication and total_issues != preserved:
+                order_stats.api_errors += 1
+        if blocking_reasons := historical_publication.get("blocking_reasons"):
+            logging.warning("Histórico paginado: publicação bloqueada por motivo=%s.", blocking_reasons)
         # O status é gravado por último para refletir a própria execução do BI.
         completion_status, completion_controls = _completion_controls(
             sync_started,
-            api_errors=cliente_stats.api_errors + order_stats.api_errors,
+            api_errors=cliente_stats.api_errors
+            + order_stats.api_errors
+            + int(bool(historical_publication.get("partial")))
+            + int(bool(pg_publication and pg_publication.get("simulated"))),
         )
         if full_quarter is not None:
             # Partes 1-3 não podem avançar o cursor incremental. Na Parte 4,
@@ -1329,13 +1737,24 @@ def main() -> int:
             ]
         )
         logging.info(
-            "Google Sheets: BI 7/7 - BI_Status atualizado; camada BI concluída em %.2fs.",
+            f"{destination}: BI 7/7 - BI_Status atualizado; camada BI concluída em %.2fs.",
             time.monotonic() - bi_started,
         )
 
+        conference_control = {}
+        if commercial_attribution_enabled(sheets, segment()):
+            conference = native_meta_result.get("conferencia_conversas_anuncio") or {
+                "status": "pendente_de_conferencia",
+            }
+            conference_control["ultima_execucao_conferencia_anuncios"] = json.dumps(
+                dict(conference, carga_meta=native_meta_result.get("status")),
+                ensure_ascii=False,
+                sort_keys=True,
+            )
         sheets.set_controls(
             {
                 **completion_controls,
+                **conference_control,
                 "escopo_farmacia_versao": PHARMACY_SCOPE_VERSION,
                 "ultima_execucao_contatos_api": str(len(contacts)),
                 "ultima_execucao_contatos_relevantes": str(len(relevant_contacts)),
@@ -1354,6 +1773,7 @@ def main() -> int:
                     cliente_stats.confirmed
                 ),
                 "ultima_execucao_cpfs_nao_encontrados": str(cliente_stats.not_found),
+                "ultima_execucao_clientes_sem_pedido": str(cliente_stats.without_order),
                 "ultima_execucao_cpfs_invalidos": str(cliente_stats.invalid),
                 "ultima_execucao_erros_cliente_farmalider": str(
                     cliente_stats.api_errors
@@ -1443,6 +1863,12 @@ def main() -> int:
             }
         )
 
+        from ds_backend.runtime import complete as complete_storage
+
+        if postgres:
+            acknowledge(history_receipts)
+        complete_storage(sheets, success=completion_status == "sucesso")
+
         if (
             full_quarter is not None
             and quarter_context is not None
@@ -1471,7 +1897,7 @@ def main() -> int:
         )
         logging.info(
             "  FarmaLíder | CPFs válidos únicos=%s | contatos com CPF inválido=%s | "
-            "consultas=%s | cache=%s | clientes encontrados=%s | "
+            "consultas=%s | cache=%s | clientes encontrados=%s | clientes sem pedido=%s | "
             "HTTP=%s | retries=%s | 429=%s | 5xx=%s | lentas=%s | "
             "latência média/p95/máx=%s/%s/%s | tempo=%.2fs.",
             len(valid_unique_cpfs),
@@ -1479,6 +1905,7 @@ def main() -> int:
             cliente_stats.unique_queries,
             cliente_stats.cache_reused,
             cliente_stats.confirmed,
+            cliente_stats.without_order,
             cliente_stats.http_requests,
             cliente_stats.retries,
             cliente_stats.rate_limits,
@@ -1491,7 +1918,7 @@ def main() -> int:
         )
         request_stats = sheets.request_stats()
         logging.info(
-            "  Google Sheets | contatos inseridos=%s | atualizados=%s | sem mudança=%s | "
+            f"  {destination} | contatos inseridos=%s | atualizados=%s | sem mudança=%s | "
             "pedidos inseridos=%s | pedidos atualizados=%s | HTTP leituras/escritas=%s/%s.",
             inserted,
             updated,
@@ -1513,38 +1940,78 @@ def main() -> int:
                 "20 dias da data do pedido. A pendência não bloqueia esta parte.",
                 order_stats.pending_without_items,
             )
-        if completion_status == "parcial":
-            logging.warning(
-                "Sincronização parcial em %.2fs: %s erro(s) em consulta de "
-                "clientes e %s em pedido(s). O marco incremental anterior foi mantido "
-                "para nova tentativa na próxima execução.",
-                total_elapsed,
-                cliente_stats.api_errors,
-                order_stats.api_errors,
-            )
-        else:
-            logging.info("Sincronização concluída com sucesso em %.2fs.", total_elapsed)
-        return PARTIAL_SYNC_EXIT_CODE if completion_status == "parcial" else 0
+        if not postgres:
+            acknowledge(history_receipts)
+        partial = _log_final_summary(
+            total_elapsed=total_elapsed,
+            contact_counts=(inserted, updated, contact_result.unchanged),
+            order_counts=(orders_inserted, orders_updated),
+            item_counts=(items_inserted, items_updated),
+            cliente_stats=cliente_stats,
+            order_stats=order_stats,
+            completion_controls=completion_controls,
+            full_quarter=full_quarter,
+            native_meta_result=native_meta_result,
+            destination=destination,
+            historical_publication=historical_publication,
+            pg_publication=pg_publication,
+        )
+        return PARTIAL_SYNC_EXIT_CODE if partial else 0
 
     except Exception as exc:
-        logging.exception("Falha na sincronização: %s", exc)
+        from ds_backend.adapter import PostgresStore
+        from ds_backend.contract import StorageError
 
-        if sheets is not None:
+        if isinstance(sheets, PostgresStore) and sheets.abort_after_fatal_error(exc):
+            logging.error("Analytics interrompido por %s. A revisão desta execução foi abortada.",
+                          str(exc) if isinstance(exc, StorageError) else type(exc).__name__)
+            return 1
+        source_pending = isinstance(
+            exc, (BIContinuationPending, PublicationError, StorageError)
+        )
+        if source_pending:
+            logging.warning("[PENDÊNCIA] %s", exc)
+            if isinstance(exc, StorageError):
+                logging.warning(
+                    "PostgreSQL da VPS: confirmação pendente. Consulte a revisão %s antes de retomar; o servidor preserva recibos e a última versão confirmada.",
+                    getattr(sheets, "revision", "não iniciada"),
+                )
+            elif isinstance(exc, PublicationError):
+                logging.warning(
+                    "Destino PostgreSQL pendente; outbox preservada. "
+                    "Checkpoint de sucesso mantido. Confira o diagnóstico e retome "
+                    "pelo Analytics com a mesma configuração."
+                )
+            else:
+                logging.warning(
+                    "Gravações anteriores preservadas; BI e etapas seguintes pendentes. "
+                    "Checkpoint de sucesso mantido. Não repita a carga antes de validar a fonte."
+                )
+        else:
+            logging.exception("Falha na sincronização: %s", exc)
+
+        # Depois do início do selo, Controle só pode mudar em outra revisão.
+        if sheets is not None and not (isinstance(sheets, PostgresStore) and sheets._finalization_started):
             try:
                 sheets.set_controls(
                     {
-                        "ultima_execucao_status": "erro",
+                        "ultima_execucao_status": "parcial"
+                        if source_pending
+                        else "erro",
                         "ultima_execucao_erro_tipo": exc.__class__.__name__,
                         "ultima_execucao_erro_em_utc": utc_iso(datetime.now(UTC)),
                     }
                 )
             except Exception:
                 logging.warning(
-                    "Não foi possível registrar o status de erro na aba Controle.",
+                    "Não foi possível registrar o status de erro em Controle (%s).",
+                    destination,
                     exc_info=True,
                 )
-        return 1
+        return PARTIAL_SYNC_EXIT_CODE if source_pending else 1
     finally:
+        if pg_publisher is not None:
+            pg_publisher.close()
         if farm_client is not None:
             farm_client.close()
         if sheets is not None:
@@ -1553,4 +2020,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-# NexoFlow 1.0
+# NexoFlow 1.5.13

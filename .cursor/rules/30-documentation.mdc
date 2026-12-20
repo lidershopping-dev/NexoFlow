@@ -1,0 +1,9 @@
+---
+description: Manutenção de documentação e instruções para agentes do NexoFlow.
+globs: "docs/**/*.md,AGENTS.md,CLAUDE.md,GEMINI.md,README.md,.cursor/rules/*.mdc,.windsurfrules"
+alwaysApply: false
+---
+
+Leia docs/ai/MIGRACAO_DAS_INSTRUCOES.md ao reorganizar instruções ou regras.
+Mantenha uma fonte por assunto e indique vigência, escopo e evidência. Preserve histórico e exceções autorizadas.
+Atualize adaptadores somente quando mudar seu mecanismo de leitura; mantenha as políticas na fonte comum.

@@ -26,7 +26,7 @@ def spreadsheet_id(value: str) -> str:
 
 def run(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Divide operação, histórico e dashboard sem trocar as fontes BI do Looker."
+        description="Divide operação, histórico e dashboard sem trocar as fontes BI do Data Studio."
     )
     parser.add_argument(
         "--operacao",
@@ -48,7 +48,12 @@ def run(argv: list[str] | None = None) -> int:
         )
     if args.retirar_originais and not args.aplicar:
         parser.error("A retirada dos originais exige --aplicar.")
-    import secrets_config as secrets
+    from ds_backend.contract import reject_google_sheets
+    from project_paths import load_private_settings
+
+    reject_google_sheets()
+
+    secrets = load_private_settings()
     from google_sheets import GoogleSheetsStore
     from logging_config import configure_logging
     from proxy_config import configure_proxy

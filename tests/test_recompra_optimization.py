@@ -209,7 +209,7 @@ class RecompraReadCacheTests(unittest.TestCase):
         for index, name in enumerate(
             ("Ana Cliente Sintética", "Bia Cliente Sintética"), start=1
         ):
-            contact = synthetic_contact(index, "0")
+            contact = synthetic_contact(index, "123")
             contact["name"] = name
             contact["urns"] = []
             contact["fields"]["email"] = f"cliente{index}@example.test"
@@ -218,7 +218,7 @@ class RecompraReadCacheTests(unittest.TestCase):
                 {
                     "cliente": {
                         "id": index,
-                        "cpf": "0",
+                        "cpf": "123",
                         "nome": name,
                         "email": f"cliente{index}@example.test",
                     },
@@ -247,7 +247,7 @@ class RecompraReadCacheTests(unittest.TestCase):
         self.assertEqual(rejected["status_confirmacao"], "CPF_IDENTIDADE_DIVERGENTE")
         self.assertEqual(items, [])
         self.assertEqual(resolver.call_count, 2)
-        farm.get_cliente_by_cpf.assert_called_once_with("0")
+        farm.get_cliente_by_cpf.assert_called_once_with("123")
 
 
 class RecompraPlanBuildTests(unittest.TestCase):
@@ -360,24 +360,20 @@ class RecompraPlanBuildTests(unittest.TestCase):
             [0, 0, 0, 1, 1, 1, 2],
         )
 
-    def test_processing_starts_before_source_iterator_finishes(self):
-        processing = Event()
+    def test_source_is_consolidated_before_any_contact_queries_begin(self):
         source_finished = Event()
 
         def source():
             for index in range(8):
                 yield synthetic_contact(index)
-            self.assertTrue(
-                processing.wait(TIMEOUT),
-                "A fonte foi consumida inteira antes de iniciar consultas.",
-            )
             yield synthetic_contact(8)
             source_finished.set()
 
         def resolve(*args, **kwargs):
-            if not processing.is_set():
-                self.assertFalse(source_finished.is_set())
-                processing.set()
+            self.assertTrue(
+                source_finished.is_set(),
+                "Consulta iniciada antes de descartar UUIDs divergentes em páginas posteriores.",
+            )
             return None, []
 
         with patch("recompra.resolve_latest", side_effect=resolve):
@@ -596,7 +592,7 @@ class RecompraApplyOptimizationTests(unittest.TestCase):
             patch("recompra.resolve_latest", return_value=(order, items)),
             patch("recompra.atomic_json", wraps=atomic_json) as writer,
         ):
-            self.assertEqual(self.apply(review, weni, farm), {"aplicados": 1})
+            self.assertEqual(self.apply(review, weni, farm), {"estado_local": 1})
             writer.assert_called_once()
         persisted = load_state(self.state_path)
         self.assertEqual(persisted["contacts"]["u1"]["purchase"], plan["purchase"])
@@ -604,7 +600,7 @@ class RecompraApplyOptimizationTests(unittest.TestCase):
         with patch("recompra.atomic_json", wraps=atomic_json) as writer:
             self.assertEqual(self.apply(repeated, weni, farm), {"sem_mudanca": 1})
             writer.assert_not_called()
-        weni.get_contact.assert_called_once_with(uuid="u1")
+        weni.get_contact.assert_not_called()
         weni.update_contact_fields.assert_not_called()
         weni.contact_group_action.assert_not_called()
 
@@ -655,18 +651,33 @@ class RecompraRunnerOptimizationTests(unittest.TestCase):
                 parser.parse_args(["--dry-run", "--workers", workers])
             self.assertEqual(raised.exception.code, 2)
 
-    def test_dry_run_forwards_workers_and_streams_contacts_then_closes_clients(self):
-        for extra_args, workers in (
-            ([], FARMALIDER_MAX_WORKERS),
-            (["--workers", "1"], 1),
+    def test_dry_run_streams_contacts_and_preserves_optional_strict_gate(self):
+        for extra_args, workers, incomplete, expected in (
+            ([], FARMALIDER_MAX_WORKERS, False, 0),
+            (["--workers", "1"], 1, False, 0),
+            ([], FARMALIDER_MAX_WORKERS, True, 0),
+            (["--require-complete"], FARMALIDER_MAX_WORKERS, True, 3),
         ):
-            with self.subTest(workers=workers), ExitStack() as stack:
+            with (
+                self.subTest(
+                    workers=workers, incomplete=incomplete, arguments=extra_args
+                ),
+                ExitStack() as stack,
+            ):
                 contact, _, _ = fixture()
                 contacts = iter([contact])
                 weni, farm = Mock(), Mock()
                 weni.iter_contacts.return_value = contacts
                 state = {"schema": 1, "contacts": {}}
-                plan = {"synthetic": "plan"}
+                plan = (
+                    {
+                        "reason": "PEDIDO_STATUS_3_CANCELADO_WENI",
+                        "contact_uuid": "u1",
+                        "order_resolution_status": "ERRO_ITENS_PEDIDO_API",
+                    }
+                    if incomplete
+                    else {"synthetic": "plan", "contact_uuid": "u1"}
+                )
                 review = {"synthetic": "review", "day": NOW.date().isoformat()}
                 stack.enter_context(patch("proxy_config.configure_proxy"))
                 stack.enter_context(patch("logging_config.configure_logging"))
@@ -691,21 +702,29 @@ class RecompraRunnerOptimizationTests(unittest.TestCase):
                     patch("recompra.make_review", return_value=review)
                 )
                 writer = stack.enter_context(patch("recompra.write_review"))
+                finalizer = stack.enter_context(patch("recompra.finalize_review"))
                 stack.enter_context(patch("builtins.print"))
                 review_out = Path("synthetic/review.json")
                 self.assertEqual(
                     run_recompra(
                         ["--dry-run", "--review-out", str(review_out), *extra_args]
                     ),
-                    0,
+                    expected,
                 )
                 planner.assert_called_once_with(
-                    contacts, farm, STRUCTURE, state, now=NOW, workers=workers
+                    [contact],
+                    farm,
+                    STRUCTURE,
+                    state,
+                    now=NOW,
+                    workers=workers,
+                    pagination_stats={},
                 )
                 reviewer.assert_called_once_with(
                     [plan], STRUCTURE, now=NOW, state=state
                 )
                 writer.assert_called_once_with(review, review_out)
+                finalizer.assert_called_once_with(review, NOW)
                 weni.iter_contacts.assert_called_once_with()
                 weni.list_contacts.assert_not_called()
                 weni.close.assert_called_once_with()

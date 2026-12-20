@@ -1,173 +1,129 @@
-# NexoFlow 1.0 — Recompra FarmaLíder D+25
+# NexoFlow 1.5.15 — Recompra FarmaLíder e Pets Líder
 
-Uma nova compra identificada em conversa e ainda ausente na API bloqueia o agendamento com a referência antiga. O campo opcional de Texto `pedido_revisao_pendente` na Weni mantém essa restrição entre instalações. A rotina reconsulta o pedido oficial; a data da conversa nunca substitui a emissão do pedido.
+O NexoFlow mantém a elegibilidade dos grupos; a **campanha Weni envia as mensagens**. Use o mesmo executável Recompra e escolha o segmento. Cada marca mantém sua organização, template, campanha, fluxo, evento, revisão e estado.
 
-## Regra operacional vigente
+| Configuração | FarmaLíder | Pets Líder |
+| --- | --- | --- |
+| Grupo/campanha | Recompra FarmaLíder | Recompra Pets Líder |
+| Fluxo | Recompra FarmaLíder D+25 | Recompra Pets Líder D+30 |
+| Janela do grupo | D+0 a D+25 | D+0 a D+30 |
+| Evento de envio | 25 dias depois de `pedido_data` | 30 dias depois de `pedido_data` |
+| Campo principal de marketing | `marketing_opt_in` | `opt_in_marketing`, Sim/Não |
+| Produtos | Somente humanos | Produtos do segmento PET |
 
-A regra final considera as respostas mais recentes: o grupo **Recompra FarmaLíder** contém os contatos cuja **última compra confirmada tem de 0 a 25 dias**, inclusive, pela data local em `America/Belem`. Com 26 dias ou mais, o contato sai. Datas futuras, ausentes ou inválidas não autorizam entrada. O envio ocorre **exclusivamente no D+25**, pela campanha e pelo fluxo existentes na Weni; o NexoFlow não envia WhatsApp nem cria, ativa ou modifica a campanha.
+Configure os campos, o template aprovado e o evento na organização correta, conforme [segmentos e fluxos](SEGMENTOS%20E%20FLUXOS.md). `pedido_data` é **Data e hora** e a referência do evento nos dois perfis. `ultimo_pedido` é Texto e recebe o ID oficial no FARMA; `compra_recente` é Data e hora no PET. Nenhum deles substitui a referência `pedido_data`. Não é necessário criar `ultima_compra` na Farma. Pets não exige maioridade.
 
-Exemplo em 09/10/2026: compras de 15/09 ficam no grupo (24 dias), compras de 14/09 ficam no grupo (25 dias) e compras de 13/09 saem (26 dias). Apenas a compra de 14/09 pode passar pela guarda D+25 do fluxo naquele dia. Uma compra de um ano atrás não recebe recuperação retroativa.
+## Regras de elegibilidade
 
-A regra de confirmação é a mesma do NexoFlow: status -2, -1, 0, 4, 1 ou 2, validação oficial da identidade e do pedido, produtos identificados e nenhuma condição de cancelamento, incluindo pagamento 0. Status 3 ou desconhecido não autoriza essa campanha; os demais estados documentados são vendas realizadas, mantendo as regras D+25 e de marketing. Essa é a classificação operacional adotada; não acrescentamos um comprovante financeiro que a API não fornece.
+A última compra precisa ter identidade, proprietário, emissão e itens confirmados pela API do segmento. O cálculo usa **America/Belem (UTC-3)**. Datas futuras, ausentes ou inválidas não autorizam entrada.
 
-Conforme a orientação posterior do responsável, bloqueiam **Opt-Out Marketing** e valores de recusa em `marketing_opt_in`, inclusive `recusado`, `Não`, `nao` e `negado`. Campo vazio não bloqueia nesta política, denominada `JANELA_0_A_25_SEM_RECUSA_PRODUTOS_HUMANOS`. Isso não é registrado como consentimento: o NexoFlow não preenche `marketing_opt_in` nem adiciona a Opt-In Marketing. Essa política substitui o critério anterior de exigir autorização positiva em outra origem.
+Status documentados não cancelados (-2, -1, 0, 4, 1 e 2) podem participar. **Status 3/Cancelado, pagamento cancelado, pagamento fora dos códigos 1 a 6 ou pedido oficialmente sem itens bloqueiam a Recompra.** Uma compra recente incompleta ou cancelada não autoriza recuperar uma compra antiga para agendar outra mensagem.
 
-## Critérios obrigatórios de inclusão
+O grupo mantém a janela do perfil; o envio ocorre somente no D+25/D+30. Novas inclusões e trocas de referência precisam ter o horário do evento ainda futuro. O NexoFlow não faz recuperação retroativa de mensagens.
 
-Pedidos somente pet, de uso animal ou veterinário são excluídos. Nos pedidos mistos, apenas os produtos humanos compõem `pedido_produtos` usado pela mensagem; o snapshot completo permanece na auditoria privada. O filtro considera nomes, categorias e correspondências exatas com os códigos de referência do catálogo pet, inclusive nos produtos com nomes abreviados da API. IDs de produto/SKU do e-commerce não são usados como códigos da API. A ausência no catálogo parcial não comprova uso humano. Revisões anteriores à atualização do filtro precisam de um novo dry-run. No Sheets e no Looker, o pedido misto considera somente o valor dos itens humanos, sem frete.
+Recusa no campo de marketing ou associação ao **Opt-Out Marketing** bloqueia a campanha, mesmo que outro campo esteja afirmativo. No Pets, use somente `opt_in_marketing`: **Sim** para aceite e **Não** para recusa. A política vigente permite analisar campo vazio, sem registrá-lo como consentimento. O NexoFlow não cria aceite nem adiciona o contato ao grupo Opt-In Marketing.
 
-O NexoFlow **não adiciona** ao grupo Recompra FarmaLíder contatos que apresentem qualquer um destes impedimentos, inclusive quando o dado está registrado nos campos Weni ou é confirmado na API FarmaLíder:
+Na Farma, pedidos apenas pet/veterinários são excluídos. Nos pedidos mistos, a mensagem considera somente os itens humanos; no dashboard, somente o valor desses itens, sem o frete do pedido inteiro. No Pets, os itens PET são preservados.
 
-- `marketing_opt_in=recusado` ou grupo Opt-Out Marketing (e demais recusas já reconhecidas);
-- `pedido_status=3` (pedido cancelado);
-- `pedido_forma_pagamento=0` ou `Cancelado` (pagamento cancelado).
+Conversa indicando compra posterior ainda não confirmada pela API mantém a referência antiga bloqueada. O campo opcional Texto `pedido_revisao_pendente` preserva essa pendência entre instalações. A data da conversa não substitui a emissão oficial.
 
-A compra deve ser confirmada pela API FarmaLíder, respeitar 0 a 25 dias no fuso de Belém e preservar `pedido_data` como **única referência temporal**. `pedido_produtos` continua necessário somente ao conteúdo e à guarda do fluxo vigente; `ultimo_pedido` é ignorado nesta rotina.
+## Consulta geral na Recompra FarmaLíder
 
-**Confirmação de inclusão obrigatória:** após o POST `contact_group_action(add)`, o NexoFlow faz GET do contato na Weni e exige que o grupo esteja presente (até 3 leituras, sem repetir o POST). Se não puder confirmar, **não marca `admitted`**, mantém `pending`, encerra o apply e exige reconciliação. `pending` não significa mensagem enviada. As revisões humanas diárias e a proteção contra envios duplicados continuam obrigatórias.
+A Recompra FARMA carrega `clientes/FARMA` uma vez por fase e consulta o índice em memória por CPF e ID do pedido. A preparação não regrava o histórico da base inteira para cada contato. As métricas `leituras_base_geral` e `pendencias_base_geral` representam leituras locais; o diagnóstico HTTP mostra as requisições reais.
 
-## Arquitetura e salvaguardas
+As pendências da base geral são separadas no relatório `.txt` e no resumo de aplicação:
 
-- Reutiliza `WeniClient`, `FarmaliderClient`, a seleção por identidade e `resolve_contact_order`; não introduz um endpoint de histórico inexistente.
-- Consulta CPFs válidos primeiro e conclui essa fase antes dos inválidos preenchidos, incluindo zeros; ausentes ficam por último. Zeros à esquerda são repostos até 11 dígitos somente quando tornam o CPF matematicamente válido, sem alterar os dígitos existentes. CPFs válidos dispensam comparação de nome, telefone ou e-mail. CPF inválido exige primeiro nome correspondente ou número local do telefone correspondente do mesmo cliente, ignorando +55 e DDD, sem ambiguidade. Payloads brutos de GET por CPF e pedido só são compartilhados dentro da mesma execução; a identidade de cada contato é avaliada separadamente.
-- A campanha usa exclusivamente `pedido_data` (DateTime, fuso America/Belem) para calcular a janela e disparar o evento D+25. A rotina altera apenas `pedido_data` e, quando necessário, `pedido_produtos` (lista CSV usada pelo conteúdo e pela guarda de produtos do fluxo); não altera outros campos de pedidos da Weni. O snapshot completo do pedido continua privado em `logs/recompra_state.json` para deduplicação e auditoria.
-- Não lê, usa como localizador, compara, valida existência nem grava `ultimo_pedido`. O campo é responsabilidade das demais integrações do NexoFlow. O validador oficial FarmaLíder verifica status, pagamento e itens antes da inclusão; itens incompletos bloqueiam a admissão.
-- Produtos com vírgulas mantêm aspas de CSV; não são artificialmente divididos. Produtos não são substituídos por códigos.
-- Não substitui uma compra confirmada mais recente por um pedido antigo. Um pedido recente cancelado não apaga a compra confirmada anterior; estados documentados não cancelados, inclusive Em aberto, Pendente de pagamento e Em processamento, contam como venda.
-- O agendamento usa somente o último pedido informado pela API. Pedido novo incompleto, cancelado ou com ID inválido não permite recuperar uma compra antiga do estado para agendar o D+25. O histórico permanece preservado para auditoria; nunca consulta o campo Weni `ultimo_pedido`.
-- Retira o grupo antes de alterar uma referência que já estava agendada; verifica a remoção, atualiza campos e relê o contato antes da admissão. Nova compra recalcula a janela usando sua data.
-- A atualização Weni convencional também inclui no seu plano auditado uma remoção preventiva quando a referência muda, o pedido deixa de ser venda, há recusa ou o prazo expira. Executa essa remoção antes dos campos; a admissão fica na rotina de recompra revisada.
-- `logs/recompra_state.json` registra por UUID e ID do pedido a compra de referência, intenção pendente e admissão reconhecida. Não registra admissão como mensagem enviada.
-- Intenção persistida antes do POST, gravação atômica e lock impedem execução simultânea e reentrada após timeout/resposta perdida. Estado corrompido bloqueia aplicação, em vez de zerar a proteção.
-- O mesmo pedido não reentra depois de o fluxo removê-lo, inclusive após reiniciar o NexoFlow. Uma intenção indeterminada exige investigação; não há reset automático para tentar disparar novamente.
-- Cada apply exige snapshot revisado do mesmo dia e estrutura da campanha inalterada. Planos que alteram campos, grupo ou estado local exigem releitura do contato, nova confirmação na FarmaLíder e comparação do plano. Recusa ou compra que mudou após a revisão gera conflito, sem POST daquele contato. Planos sem trabalho são contabilizados e pulados antes dos GETs; mudanças posteriores serão propostas no próximo dry-run.
-- A rotina de recompra varre os contatos também no incremental: o relógio e novas compras na FarmaLíder não alteram necessariamente `modified_on` na Weni. Sem GET de compras modificadas ou webhook, limitar apenas a contatos modificados perderia essas mudanças.
-- Revisão e auditoria são privadas e ignoradas no Git/pacotes. As demais rotinas de Analytics, pedidos, CPF, LGPD e planilhas continuam com seus próprios controles.
+| Código | Significado | Tratamento |
+| --- | --- | --- |
+| `CPF_NAO_CONFIRMADO_BASE_GERAL` | O CPF consultável não consta da base geral carregada. | Reavaliar na próxima leitura; não concluir que o cliente ou a compra não existem. |
+| `PEDIDO_NAO_CONFIRMADO_BASE_GERAL` | Há cadastro, mas o pedido/itens não formam um snapshot completo e inequívoco. | Não admitir nem substituir referência; reavaliar na próxima leitura. |
+| `ERRO_BASE_GERAL_INCOMPLETA` | A consulta geral não produziu um índice utilizável, por falha de consulta/formato. | Preservar a pendência e as retentativas da consulta geral; sem HTTP individual. |
 
-## Otimizações de processamento
+Os demais contatos continuam sendo aplicados. Um `ultimoPedido: null` explícito representa ausência de pedido; campo omitido não comprova ausência. Autenticação inválida e circuito aberto continuam críticos.
 
-- O dry-run começa a resolver CPFs válidos durante a leitura das páginas Weni. Contatos inválidos ou sem CPF são adiados em arquivos temporários privados, removidos ao terminar ou falhar. Não carrega a lista completa de contatos antes de começar; o snapshot final ainda contém todos os planos para revisão.
-- Até quatro consultas à FarmaLíder ocorrem simultaneamente. Todas usam a mesma instância do cliente, suas sessões por thread e seus limites globais de ritmo, cooldown, recuperação e circuito de falhas. A fila de trabalho contém no máximo oito contatos com a configuração padrão.
-- O cache de leitura tem limite de 4.096 respostas brutas e reúne consultas simultâneas à mesma chave. Falhas transitórias não ficam cacheadas; respostas 404 e rejeições 400 podem ser reutilizadas nesta execução. O cache é descartado ao fim de cada dry-run ou apply, evitando usar a confirmação do dry-run na aplicação.
-- Na aplicação, campos iguais continuam sem POST, planos sem trabalho dispensam consultas e gravações locais idênticas são evitadas. Inclusões mantêm a persistência de intenção antes do POST e de confirmação depois dele. As escritas e verificações de grupo continuam sequenciais.
-- O cliente usado pela recompra faz uma única tentativa de cada POST. Timeout, resposta inválida ou erro HTTP interrompem a aplicação com o estado preservado; a inclusão não é repetida dentro da mesma chamada. As leituras GET continuam usando os controles de retry existentes.
-- Os logs mostram contatos processados, tempo, velocidade no dry-run, consultas e reutilizações do cache. O ganho real depende da latência, dos limites das APIs e da quantidade de planos com alterações.
+**Contato já no grupo:** enquanto o pedido continuar sem validação, a partir de **sete dias completos (168 horas) de `pedido_data` registrado na Weni**, o NexoFlow propõe retirar o contato do grupo. A regra vale para FARMA e PET; o motivo é `PEDIDO_PENDENTE_7_DIAS`. O prazo não parte da primeira falha nem do início da execução. Antes de sete dias, ou sem data válida, o contato permanece pendente. Não inferir data a partir de `ultimo_pedido`, `compra_recente` ou de uma compra antiga do estado.
 
-Para usar apenas uma consulta por vez no dry-run, execute `nexo weni recompra dry-run --workers 1`. O padrão de quatro consultas já vale para os launchers existentes. `--full` mantém a auditoria completa; não usa dados antigos para dispensar a confirmação oficial.
+A aplicação reconsulta a fonte e relê o contato imediatamente antes da remoção. Se o pedido for validado ou a referência mudar, a proposta antiga fica bloqueada para nova revisão. A retirada não apaga o contato, seus pedidos, campos ou histórico de admissões; continua sendo revalidado nas próximas cargas. Uma reentrada precisa cumprir as guardas existentes, inclusive evento D+25/D+30 futuro e proteção contra repetição de admissão. A regra de sete dias não antecipa o disparo da campanha.
 
-## Iniciar pelo BAT ou executável
+O relatório `.txt` mostra integrantes pendentes e remoções propostas. A auditoria confirma a retirada e preserva a pendência de consulta. Assim, o resultado ainda pode ser parcial (código 3): `aplicados` e `consultas_pendentes` podem contar o mesmo contato quando a remoção foi aplicada, mas a compra continua sem validação. As guardas do fluxo Weni continuam necessárias. Cancelamento, pagamento inválido ou recusa já comprovados na Weni permitem remoção imediata, sem esperar sete dias.
 
-- **`comandos/atualizar_recompra.bat`**: diagnóstico, dry-run, nova revisão humana e apply da recompra.
-- **`NexoFlow Recompra.exe`**: novo atalho executável dedicado, que inicia exatamente esse BAT (independente de `RECOMPRA_ENABLED`), sem pular confirmações.
-- **`NexoFlow Weni.exe`**: chama `comandos/atualizar_weni.bat` e executa a recompra somente se `RECOMPRA_ENABLED=True`; agora propaga erro da recompra em vez de exibir sucesso geral indevido.
+O histórico observado é gravado uma vez por índice carregado, sem regravar todos os pedidos a cada contato. A marca de observação só é confirmada após a gravação bem-sucedida.
 
-A instalação precisa conter o executável novo; baixar o Setup atualizado da versão que inclua esta correção. A validação automatizada cobre a lógica de inclusão com transporte Weni sintético, o executável Windows compilado chamando o BAT e o código de retorno. **Não comprova inclusão em produção** sem teste controlado de um contato real, previamente revisado e autorizado.
+Antes da aplicação, uma nova consulta geral substitui a base usada na simulação. Identidade, status, pagamento, itens, recusa, janela D+25 e alterações concorrentes continuam sendo validados. A política exclusiva da base geral aplica-se à Recompra FARMA; os demais módulos e o perfil PET mantêm seus contratos de consulta.
 
-## Teste controlado com um contato autorizado na Weni de produção
+## Falha coletiva da consulta FARMA
 
-A validação automatizada **não altera produção**. Depois de instalar o release aprovado e reconciliar a pendência anterior, escolha **um contato de teste autorizado**, com compra realmente confirmada há 0–24 dias, `marketing_opt_in` não recusado e sem grupo Opt-Out. Não use um contato real de cliente sem autorização. A execução abaixo faz GETs reais e pode produzir POST; o grupo Weni tem evento de campanha, portanto teste fora do D+25 e com supervisão da equipe.
+Na seleção, a ausência do índice, um índice sem cadastros utilizáveis ou uma resposta sem qualquer pedido verificável ou ausência explícita indica indisponibilidade do lote. A revisão informa `adiados_base_geral`. A aplicação registra uma falha da base e inclui os contatos adiados em `consultas_pendentes`, com motivo `BASE_GERAL_INDISPONIVEL`. O saldo de contatos e a contagem de falhas da fonte são medidas distintas. O relatório individual contém apenas planos efetivamente processados.
+
+A seleção continua conferindo integrantes do grupo, bloqueios locais, duplicatas, reservas e problemas de cadastro. Os adiados ficam fora da aplicação, com o cursor Weni e as provas anteriores preservados. A próxima revisão refaz a comparação com a fonte e as alterações desde o cursor mantido. Não reaplique a revisão anterior. Uma base com evidência utilizável para parte da população mantém o tratamento individual das pendências. A proteção não altera o perfil PET.
+
+## Carga completa e incremental
+
+O índice em memória da base geral já existia. A versão 1.5.12 conserva essa implementação: uma consulta geral por fase carrega o JSON e permite leituras por CPF/ID sem GET individual quando o snapshot suficiente está disponível. `leituras_base_geral` contabiliza acesso local, não requisições HTTP. A aplicação mantém uma leitura nova, independente da simulação; não reutiliza a preparação como autorização para gravar.
+
+| Modo | Coleta e processamento |
+| --- | --- |
+| Primeira execução ou estado sem índice compatível | Lê toda a base Weni, valida os contatos e prepara o cache do segmento. |
+| Completa (`--full`) | Cobre todos os contatos e valida as regras; compartilha o índice da API e não escreve campos idênticos. Reconstrói o índice de contatos ativos sem apagar o histórico de admissões. |
+| Incremental | Busca na Weni alterações desde o cursor confirmado com **15 minutos de sobreposição**. Reaproveita snapshots dos demais contatos e compara a base geral atual localmente. Seleciona novos/alterados, compras/status divergentes, prazos da campanha e pendências. |
+
+`modified_on` da Weni é confiável para o cursor de contatos, mas não comprova alteração de compra na API FarmaLíder. Por isso, a base geral ainda pode ser carregada integralmente na incremental; comparar seus hashes localmente não equivale a consultar ou atualizar todos os clientes pela rede. Não foi criado um endpoint redundante nem um `updated_at` fictício da API.
+
+Estado, cache, cursor e auditoria permanecem separados em FARMA/PET. A simulação não avança o checkpoint. A aplicação registra resultados confirmados e conserva as falhas como retentativas explícitas; uma falha isolada não faz perder o trabalho dos demais. Interrupção crítica não confirma um cursor incompleto. CPF não encontrado pode ser rechecado no próximo dia; fonte ausente/incompleta não se torna prova permanente de ausência de compra.
+
+A janela continua sendo **0 a 25 dias** para preparar a campanha FARMA e **0 a 30 dias** no PET. Os envios são responsabilidade da Weni e ocorrem somente no D+25/D+30. A passagem do dia reavalia os prazos; não cria envio retroativo e não repete admissão confirmada ou indeterminada. Recusa/Opt-Out e pedido cancelado permanecem bloqueantes.
+
+No PET, uma resposta geral explícita e válida com `ultimoPedido: null` também é reutilizada: não exige uma consulta individual para confirmar o mesmo null. Campo omitido, cliente ausente, identidade ambígua e erro HTTP continuam tendo tratamento próprio.
+
+## Escritas, confirmação e métricas
+
+O contador `estado_local` identifica compras que precisavam apenas ser salvas no estado privado. Esse caminho não faz GET ou POST Weni por contato; acumula o trabalho local e confirma o checkpoint atomicamente. Não representa agendamento ou disparo. A intenção de inclusão/alteração de grupo continua persistida antes do POST para impedir repetição após resposta incerta.
+
+Alterações reais enviam somente campos diferentes. Uma resposta de atualização que confirma o UUID e todos os campos esperados pode comprovar uma alteração apenas de campos; resposta insuficiente exige releitura. Admissões e remoções mantêm as conferências próprias de grupo e de prazo. O cache só registra o resultado após sua confirmação.
+
+Os logs separam contatos carregados, selecionados e sem mudança; tempo da base e comparação local; estado local; campos enviados; HTTP real GET/POST por serviço; retries, erros, conflitos, velocidade e duração. Nenhum contador de acesso local deve ser apresentado como requisição HTTP. Escritas remotas seguem o controle de estado e de confirmação por contato; não se presume suporte da API a batch de campos individuais.
+
+## Executar
+
+1. Atualize Weni e Analytics no perfil escolhido.
+2. Abra **NexoFlow Recompra**, escolha a marca e aguarde o diagnóstico e a simulação.
+3. Confira o relatório e confirme a aplicação solicitada.
+4. Execute Analytics para refletir os resultados no Sheets e no dashboard.
+
+O BAT principal é `comandos/atualizar_recompra.bat`; `comandos/atualizar_recompra_pets.bat` fixa o perfil Pets. `RECOMPRA_ENABLED` controla a integração da etapa nas outras rotinas. No Noturno, a revisão é automática, mantendo as validações.
+
+A aplicação sincroniza os campos essenciais do pedido (`pedido_id`, `pedido_data`, `pedido_produtos`, `pedido_status`, `pedido_forma_pagamento`) e o campo auxiliar (`ultimo_pedido` com ID textual na Farma; `compra_recente` com data no Pets). O evento continua usando somente `pedido_data`. Confere a persistência antes da admissão e novamente depois de confirmar a inclusão. Se os campos ou a elegibilidade mudarem após o POST, remove preventivamente o grupo, confirma a remoção e deixa o contato pendente; os demais continuam. O estado preservado impede repetir uma admissão que pode ter sido observada pela campanha.
+
+No Pets, os campos antigos de rótulo **Pedido** e **Ultima_compra** são distintos de `pedido_data` e **Compra recente**. Não os use para conferir o agendamento atual.
+
+A aplicação confere novamente os dados relevantes antes de alterar campos ou grupo. Alterações confirmadas são preservadas. Contatos com falha isolada de consulta ficam pendentes para nova revisão; os demais podem ser aplicados. Uma resposta incerta após gravação exige reconciliação e não autoriza repetir o POST às cegas.
+
+## Conferir ou limpar o grupo
+
+- `comandos/auditar_grupo_recompra.bat`: escolha o perfil para conferir os integrantes sem alterar dados.
+- `comandos/limpar_cancelados_recompra.bat`: escolha o perfil, revise o relatório e confirme **LIMPEZA REVISADA** para remover cancelados do grupo existente.
+
+A limpeza não exclui contatos, não cria eventos e não envia mensagens. Use apenas o evento vigente da campanha; o [guia de fluxos](SEGMENTOS%20E%20FLUXOS.md) descreve os vínculos.
+
+## Resultados e retomada
+
+Código **0** indica conclusão; **3** indica pendências; outros códigos indicam interrupção. Consulte o resultado e a auditoria indicada. Gere nova revisão para revalidar pendências; não reaplique indiscriminadamente uma revisão antiga nem apague estado para tentar novamente.
+
+Os arquivos ficam em `logs/` para Farma e `logs/PET/` para Pets. Preserve-os nas atualizações. Pendência local não comprova envio de mensagem; o histórico da campanha deve ser conferido na Weni.
+
+Consulte também [Noturno](NOTURNO.md), [pedidos](PEDIDOS.md) e [API](FARMALIDER%20API.md).
+
+Pedido sem segmento comprovado é inelegível, sem pendência de consulta. `ultimoPedido: null` não admite contato nem reconstrói pedido antigo. Rede/timeout e respostas malformadas continuam pendentes.
+
+## Medir antes de publicar
+
+Execute uma simulação FARMA sem `--apply`, preservando estado e auditoria existentes:
 
 ```powershell
-cd C:\\NexoFlow
-.\\.venv\\Scripts\\python.exe app/run_recompra.py --dry-run --contact UUID_DO_CONTATO_DE_TESTE --review-out logs/recompra_canario.json
-.\\.venv\\Scripts\\python.exe app/run_recompra.py --check-review --require-review logs/recompra_canario.json
-# Somente depois de revisar o relatório e aprovar conscientemente a inclusão:
-.\\.venv\\Scripts\\python.exe app/run_recompra.py --apply --require-review logs/recompra_canario.json
+cd C:\NexoFlow
+.\.venv\Scripts\python.exe app\run_recompra.py --perfil FARMA --dry-run --full --review-out logs\privado\recompra_medicao_farma.json
 ```
 
-Confirme que o resultado mostra `aplicados: 1`, o registro de auditoria desse contato possui `group_confirmed: true` e o contato aparece no grupo **Recompra FarmaLíder** na interface da Weni. Se faltar qualquer confirmação, **não repetir o POST** e verificar o `pending`. Este teste unitário/supervisionado não remove nem reseta entradas históricas sem investigação.
+Confira o `HTTP=` real nos logs, a duração, as leituras locais e as contagens dos três motivos acima. A preparação e a aplicação usam leituras separadas, portanto uma leitura HTTP na simulação não comprova toda a execução. Retentativas da consulta geral podem elevar o HTTP sem haver consulta individual.
 
-## Comandos
-
-No NexoFlow Terminal:
-
-```text
-nexo weni recompra auditoria
-nexo weni recompra dry-run
-nexo weni recompra dry-run --workers 4
-nexo weni recompra dry-run --contato UUID_WENI
-nexo weni recompra aplicar --revisao logs/recompra_review.json
-nexo weni recompra atualizar
-```
-
-`atualizar` executa diagnóstico, dry-run, confere a validade do snapshot, abre o relatório e solicita **RECOMPRA REVISADA** em uma janela separada. Fechar o Bloco de Notas não confirma nem encerra a espera. Cancelar a confirmação ou falhar nas etapas anteriores à aplicação não inicia gravações.
-
-Se o dia mudar antes de qualquer gravação, o launcher renova o dry-run uma vez, abre um novo arquivo de relatório e pede outra confirmação. A confirmação anterior não autoriza o relatório renovado. Se o próprio dry-run atravessar a meia-noite, seus planos não são publicados sob a data nova: o cálculo é refeito com o dia atual.
-
-A aplicação verifica a data também entre contatos, depois das consultas e antes dos POSTs. Uma virada de dia após o início das gravações interrompe o processo sem renovação automática. Admissões confirmadas continuam registradas; resultados incertos continuam pendentes. Confira `logs/recompra_audit.jsonl` e gere outra revisão antes de retomar, preservando `logs/recompra_state.json`.
-
-Para conferir apenas a integridade e o dia de um snapshot, sem inicializar as APIs:
-
-```text
-python app/run_recompra.py --check-review --require-review logs/recompra_review.json
-```
-
-O retorno `4` identifica revisão expirada sem aplicação iniciada. Erros de revisão inválida, conflito, falha ou aplicação já iniciada não acionam a renovação automática. Se a revisão renovada também expirar, a rotina encerra e informa que precisa ser executada novamente.
-
-Também pode usar a entrada existente, inclusive no Linux para testes/desenvolvimento:
-
-```text
-python app/run_update_weni.py --recompra --check-only
-python app/run_update_weni.py --recompra --dry-run
-python app/run_update_weni.py --recompra --dry-run --full
-python app/run_update_weni.py --recompra --apply --require-review logs/recompra_review.json
-```
-
-Para encadear após os launchers incrementais e completos do Weni, inclua em seu `secrets_config.py`, depois da auditoria inicial:
-
-```python
-RECOMPRA_ENABLED = True
-```
-
-Essa configuração habilita a **etapa NexoFlow**, não ativa a campanha. A etapa tem revisão própria antes de qualquer aplicação. Em carga de quatro partes, roda após a parte 4; na carga completa integral, depois da aplicação integral. Se a etapa de recompra falhar, o launcher informa a pendência sem afirmar que a carga Weni já concluída foi desfeita. Sem essa configuração, é executada pelos comandos próprios e não altera o roteiro de uso anterior.
-
-Agendar somente o dry-run prepara um relatório; não aplica automaticamente uma autorização antiga. A exigência de revisão humana permanece. Não reutilize um snapshot de ontem no agendador para tentar recuperar mensagens.
-
-## Auditoria real realizada em 09/10/2026
-
-A API Weni retornou o grupo Recompra FarmaLíder, Opt-Out Marketing e Opt-In Marketing; organização com `America/Belem`; uma campanha com um evento de **25 dias depois de pedido_data**, `delivery_hour=-1`, fluxo Recompra FarmaLíder D+25. O fluxo real e o JSON fornecido foram inspecionados: Opt-Out/recusa levam ao encerramento, a guarda D25 usa data local, falta de produtos encerra e o template é `recompra`.
-
-A configuração de recompra não depende de `ultima_compra`: conforme a última orientação, `pedido_data` é a única referência temporal. O export contém duas representações da campanha, uma sem eventos; não foi reimportado para evitar duplicar configuração.
-
-Houve tentativa de dry-run em uma amostra de contatos reais. A FarmaLíder retornou HTTP 500/503, impedindo confirmação segura. Um diagnóstico pelo launcher local também encontrou conexão recusada na rota corporativa a partir da nuvem. Essas falhas não são apresentadas como clientes inexistentes. Nenhum POST de contato, grupo, fluxo ou campanha foi realizado durante essa validação.
-
-## Eventos Weni: evidência e limites
-
-Referências consultadas:
-
-- [Explorador oficial da API Weni](https://flows.weni.ai/api/v2/explorer/): GET de campanhas, eventos, campos, grupos e definições; DateTime e deslocamento de evento.
-- [Mecanismo de campanhas do Mailroom upstream](https://github.com/rapidpro/mailroom/blob/main/core/models/campaigns.go): horário no passado não cria um novo evento.
-- [Recalculo por grupo/data no upstream](https://github.com/rapidpro/mailroom/blob/main/core/hooks/update_campaign_events.go): saída do grupo remove eventos não disparados; alteração da referência remove e recalcula agendamentos.
-- [Processamento de eventos no upstream](https://github.com/rapidpro/mailroom/blob/main/core/tasks/campaigns/fire_campaign_event.go): eventos já processados não devem ser disparados de novo pelo mesmo registro.
-
-O código upstream explica o mecanismo, mas não prova a versão exata implantada na Weni. A validação de cancelar/agendar por alteração de grupo deve ser feita com um contato de teste e campanha de teste antes da primeira aplicação operacional; essa sessão não acionou produção para fazer esse teste.
-
-Com `delivery_hour=-1`, o horário é o da compra +25 dias. Se entrar no grupo no D+25 depois desse horário, a entrada **não garante envio naquele dia** e o NexoFlow não altera a data para provocar envio atrasado. Se uma fila retomar em D+26, a guarda D25 do fluxo inspecionado termina sem enviar. Remover do grupo cancela eventos não disparados; não garante interromper um fluxo que já começou.
-
-Não há confirmação de entrega do WhatsApp nesta rotina. A proteção local impede reentrada iniciada pelo NexoFlow, mas não impede edições manuais externas do grupo/campo nem duplicações causadas por outros sistemas. Se uma compra nova ocorrer na FarmaLíder enquanto o NexoFlow estiver parado e a Weni ainda guardar a compra antiga, o fluxo atual não faz GET à FarmaLíder antes de enviar. Garantir essa situação exige webhook de compra ou confirmação no fluxo antes do envio; nenhuma dessas alterações de produção foi ativada automaticamente.
-
-## Falhas e diagnóstico seguro (10/10/2026)
-
-Após interrupção do apply, **não repita o snapshot** nem apague `logs/recompra_state.json`, `logs/recompra_audit.jsonl` ou `logs/recompra_state.lock` sem investigar. O log anterior, com apenas `RuntimeError`, não prova se o problema foi Weni, checagem local ou rede FarmaLíder; a resposta HTTP 200 da FarmaLíder não confirma POSTs à Weni.
-
-Para inspecionar **somente os arquivos locais**, sem rede ou gravação:
-
-```text
-.venv\Scripts\python.exe app/run_recompra.py --diagnose-state
-```
-
-O resultado exibe totais de admissão local, `pending`, eventos da auditoria e as últimas pendências. `pending` significa **intenção de inscrição cujo resultado remoto não pode ser presumido**, não mensagem enviada. A amostra de UUIDs permite conferência manual na Weni; os arquivos privados não devem ser publicados no GitHub. Auditorias anteriores à correção podem não ter `stage` ou `error_type`.
-
-Na falha de 10/10/2026, o primeiro plano de inclusão também tentava alterar `ultimo_pedido` com um JSON de 1.002 caracteres, desnecessário ao agendamento. A causa exata do `RuntimeError` não aparece no log legado; a alteração indevida do JSON é uma hipótese e foi eliminada deste fluxo. Não existe mais compactação nem escrita desse campo. A nova aplicação exige novo dry-run/revisão; o snapshot antigo é incompatível e não deve ser reutilizado.
-
-Em novas falhas, `logs/nexoflow_recompra.log` registra etapa, tipo e origem (arquivo/linha/função) sem corpo da API, CPF ou token; a auditoria anota etapa e tipo. Divergência de guarda ou desaparecimento de contato **antes de tentar o POST de inclusão** agora vira conflito auditado, desfaz o `pending` criado na execução e continua nos demais contatos, exigindo uma nova revisão para aquele contato. Falha ao adicionar no grupo continua bloqueando o reenvio automático: reconcilie a intenção com o estado real da Weni antes de considerar qualquer ação manual.
-
-Somente após reconciliar as pendências, gere um **novo dry-run e nova revisão humana do dia**. O NexoFlow não faz reenvio retroativo nem altera a campanha por conta própria.
-
-## Testes
-
-Fixtures sintéticas cobrem 0, 24, 25, 26 e 365 dias, futuro, fuso local, campos vazios, produtos com vírgula, recusas e Opt-Out, estados de pedido, proteção contra regressão de compra, referência nova, reprocessamento/reinicialização, resposta incerta, estado corrompido, revisão adulterada/expirada, recusa concorrente, cancelamento antes de atualizar a data e rotas do fluxo que tentariam contornar as guardas.
-
-Os testes de otimização verificam paginação sob demanda, concorrência limitada, prioridade global dos CPFs, cache de payloads sem compartilhamento de identidade, descarte de falhas transitórias, limpeza de temporários e aplicação sem consultas para planos sem trabalho.
-
-Os testes de virada do dia verificam expiração antes das gravações, interrupção após alterações parciais, preservação de uma inclusão confirmada que atravessou a meia-noite, renovação de todo o dry-run e ausência de repetição interna de POST.
+Se a proporção de pendências for alta, compare uma amostra somente por leitura entre a base geral e a consulta individual, fora da rotina operacional. Não use essa comparação para autorizar inclusão ou alterar campos sem uma nova revisão. Os resultados dos testes sintéticos não comprovam equivalência dos endpoints em produção nem substituem os testes Windows e do pacote instalado.

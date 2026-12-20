@@ -1,0 +1,284 @@
+.nexo-manual {
+  max-width: 1150px;
+  margin: 0 auto;
+  color: var(--heading);
+  line-height: 1.55;
+}
+
+.nexo-manual :is(h2, h3, h4) {
+  margin: 0 0 .6em;
+  line-height: 1.2;
+}
+
+.nexo-manual :is(p, ol, ul, table) {
+  margin: 0 0 1em;
+}
+
+.nexo-manual a {
+  color: var(--blue);
+  text-decoration: underline;
+  text-underline-offset: .14em;
+}
+
+.manual-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  align-self: start;
+  gap: 8px;
+}
+
+.manual-toolbar > * {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 6px 12px;
+  border: 1px solid #ffffff66;
+  border-radius: 8px;
+  color: #fff;
+  background: #ffffff12;
+  font: inherit;
+}
+.manual-toolbar a { color: #15284d; background: #baf6df; border-color: #baf6df; text-decoration: none; font-weight: 660; }
+.manual-toolbar button:hover, .manual-quick a:hover { background: #ffffff25; }
+
+.manual-cover {
+  position: static;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 20px 28px;
+  height: auto;
+  padding: clamp(18px, 5vw, 45px);
+  border: 0;
+  border-radius: 18px;
+  color: #fff;
+  background: radial-gradient(ellipse at 94% 5%, #3658a0 0%, transparent 49%), linear-gradient(120deg, #102141, #182e59 75%);
+  font-size: 1rem;
+}
+
+.manual-cover h2 {
+  font-size: clamp(2rem, 5vw, 3.5rem);
+  letter-spacing: -.055em;
+}
+.manual-cover-copy > img { display: block; margin-bottom: 12px; }
+.manual-cover-copy > p { max-width: 57ch; }
+
+.manual-cover .manual-edition {
+  margin: 0;
+  color: #d2e1ff;
+  font-size: .9em;
+}
+
+.manual-quick { display: flex; flex-wrap: wrap; grid-column: 1 / -1; gap: 8px; }
+.manual-quick a {
+  display: inline-flex;
+  align-items: center;
+  gap: .6em;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid #ffffff60;
+  border-radius: 8px;
+  color: #fff;
+  text-decoration: none;
+}
+
+.manual-layout {
+  display: grid;
+  grid-template-columns: minmax(185px, 235px) minmax(0, 1fr);
+  gap: clamp(14px, 3vw, 26px);
+  align-items: start;
+  margin-top: 22px;
+}
+.manual-reading { min-width: 0; }
+.manual-rail { position: sticky; top: 14px; min-width: 0; }
+.manual-rail details { margin: 0; padding: 14px; background: var(--panel); }
+.manual-rail summary { margin-bottom: 12px; }
+.manual-search { display: grid; gap: 4px; color: var(--muted); font-size: .86rem; }
+.manual-search input {
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--control);
+  color: var(--heading);
+}
+
+.manual-index {
+  display: grid;
+  gap: 3px;
+  margin: 10px 0 0;
+}
+
+.manual-index a {
+  width: 100%;
+  max-width: 100%;
+  min-height: 38px;
+  margin: 0;
+  padding: 6px 9px;
+  line-height: 1.3;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-decoration: none;
+  color: var(--heading);
+}
+.manual-index a[aria-current] { background: var(--active); color: var(--blue); font-weight: 680; }
+
+.manual-chapter {
+  margin-bottom: 14px;
+  padding: clamp(14px, 3vw, 26px);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+}
+
+.manual-chapter h3 {
+  font-size: clamp(1.35rem, 4vw, 1.8rem);
+  scroll-margin-top: 5rem;
+}
+
+.manual-chapter h4 {
+  margin-top: 1.15em;
+  font-size: 1.08em;
+}
+
+.manual-chapter :is(ol, ul) {
+  padding-inline-start: 1.45em;
+}
+
+.manual-chapter .manual-flow {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  gap: 10px;
+  padding: 0;
+  list-style: none;
+}
+
+.manual-flow li,
+.manual-note {
+  margin: 0 0 .75em;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--canvas);
+  border: 1px solid var(--line);
+}
+.manual-note { border-inline-start: 3px solid var(--blue); }
+
+.manual-flow strong {
+  display: block;
+}
+
+.manual-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+
+.manual-table :is(th, td) {
+  padding: 9px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.manual-table th:first-child {
+  width: 32%;
+}
+
+.manual-table thead {
+  background: var(--panel);
+}
+
+.manual-table tbody th {
+  font-weight: 650;
+}
+
+.manual-reference {
+  font-size: .9em;
+}
+
+.nexo-manual details {
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.nexo-manual summary {
+  cursor: pointer;
+  font-weight: 650;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.nexo-manual details p {
+  margin: 8px 0 0;
+}
+
+@media (max-width: 800px) {
+  .manual-cover, .manual-layout { grid-template-columns: minmax(0, 1fr); }
+  .manual-rail { position: static; }
+  .manual-toolbar { justify-content: flex-start; }
+  .manual-index { grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); }
+  .manual-index a { min-height: 44px; }
+}
+
+@media print {
+  body:has(.nexo-manual) :is(.sidebar, .workspace > header, .skip, .docs-tabs, .docs-links, .manual-toolbar, .manual-quick, .manual-search),
+  body:has(.nexo-manual) section[aria-labelledby="docs-title"] > .title-row {
+    display: none !important;
+  }
+
+  body:has(.nexo-manual) :is(.shell, .workspace, main) {
+    display: block;
+    height: auto;
+    min-height: 0;
+    width: auto;
+    max-width: none;
+    margin: 0;
+    padding: 0;
+    overflow: visible;
+    background: white;
+  }
+
+  .nexo-manual {
+    --heading: #121c2a;
+    --muted: #415064;
+    --blue: #164ca4;
+    --panel: #f4f6fa;
+    --line: #c5cfdc;
+    max-width: none;
+    font-size: 10pt;
+    print-color-adjust: exact;
+  }
+  .manual-layout, .manual-cover { display: block; }
+  .manual-cover { background: white; color: var(--heading); padding: 0; }
+  .manual-cover .manual-edition { color: var(--muted); }
+  .manual-rail { position: static; }
+  .manual-rail details { border: 0; padding: 0; }
+
+  .manual-index {
+    gap: 2px 12px;
+    margin-bottom: 14px;
+  }
+
+  .manual-index a {
+    min-height: 0;
+    padding: 1px 0;
+  }
+
+  .manual-chapter {
+    padding: 14px 0;
+    border: 0;
+  }
+
+  .manual-chapter :is(h3, h4) {
+    break-after: avoid;
+  }
+
+  .manual-chapter :is(tr, .manual-note, .manual-flow, details) {
+    break-inside: avoid;
+  }
+}

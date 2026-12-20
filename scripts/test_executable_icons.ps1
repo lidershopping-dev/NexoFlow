@@ -1,4 +1,4 @@
-﻿param([string]$Version = "1.0")
+﻿param([string]$Version = "1.5.65")
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
@@ -52,7 +52,7 @@ function Assert-ExecutableIcon {
     }
 
     $metadata = [Diagnostics.FileVersionInfo]::GetVersionInfo($Executable)
-    if ($metadata.ProductName -ne "NexoFlow 1.0" -or $metadata.ProductVersion -ne "1.0.0.0") {
+    if ($metadata.ProductName -ne "NexoFlow 1.5.65" -or $metadata.ProductVersion -ne "1.5.65.0") {
         throw "Metadados de versão incorretos: $Executable"
     }
     # The 0416/04B0 string table is Brazilian Portuguese with Unicode encoding.
@@ -115,6 +115,7 @@ function Assert-ExecutableIcon {
 }
 
 $icons = @(
+    @{ Executable = "NexoFlow Noturno.exe"; Icon = "NexoFlow_Noturno.ico" },
     @{ Executable = "NexoFlow Analytics.exe"; Icon = "NexoFlow.ico" },
     @{ Executable = "NexoFlow Weni.exe"; Icon = "NexoFlow_Weni.ico" },
     @{ Executable = "NexoFlow Recompra.exe"; Icon = "NexoFlow_Recompra.ico" },

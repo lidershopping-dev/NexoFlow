@@ -1,0 +1,10 @@
+---
+description: Infraestrutura, Docker, workflows, worker, implantação e observabilidade.
+globs: "hub/compose*.yaml,hub/**/Dockerfile*,hub/n8n/**/*.json,.github/workflows/*.yml,.github/workflows/*.yaml,integrations/**,connectors/**"
+alwaysApply: false
+---
+
+Leia docs/ai/AUDITORIA_ESTRUTURAL.md e os contratos locais do componente.
+Confirme configuração efetiva, identidade dos recursos, dono da escrita e origem do código instalado.
+Use o acesso autorizado disponível, inclusive terminal VPS pelo Tailscale no Codex Cloud.
+Prepare recuperação e respeite o mecanismo vigente de implantação.

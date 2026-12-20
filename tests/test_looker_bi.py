@@ -380,12 +380,13 @@ class TypedSheetTests(unittest.TestCase):
         from run_looker import run
 
         store = Mock()
+        store._continuity = None
         store.load_base_snapshot.return_value = ([], [], {})
         store.load_order_records.return_value = [order(1)]
         store.load_order_item_records.return_value = []
         store.get_control.return_value = "2026-10-01"
         with (
-            patch("google_sheets.GoogleSheetsStore", return_value=store),
+            patch("ds_backend.runtime.open_store", return_value=store),
             patch("proxy_config.configure_proxy"),
             patch("logging_config.configure_logging"),
         ):

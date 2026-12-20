@@ -1,10 +1,44 @@
-# NexoFlow 1.0 — análise de segredos com todas as regras padrão.
+# Configuração da análise de segredos, preservando todas as regras padrão.
 [extend]
 useDefault = true
 
 # A regra generic-api-key interpreta a porta/caminho desta URL pública como chave.
-# A exceção não ignora arquivos, regras nem outras URLs.
-[allowlist]
-description = "URL pública da API FarmaLíder (porta e caminho), sem credencial"
+# As exceções se limitam a literais públicos.
+[[allowlists]]
+description = "URLs sem credenciais e identificadores de esquema sem segredo"
 regexTarget = "secret"
-regexes = ['''^3200/farmalider$''']
+# A URL interna do workflow sintético também não contém senha/token.
+# No commit 619fc57, generic-api-key classificou o identificador literal
+# faturamento_produtos= (teste sintético) como segredo. Exceção somente deste
+# texto exato; não ignora arquivo, commit, valores nem regra de segurança.
+# PAYLOAD_KEY, em app/meta_ads_attribution.py, nomeia um campo JSON público do código.
+regexes = ['''^3200/farmalider$''', '''^8000/tarefas/historico$''', '''^faturamento_produtos=$''', '''^nf_atribuicao_comercial_v1$''']
+
+# Rotas públicas HTTPS, nome de cabeçalho de correlação e argumento Python.
+[[allowlists]]
+description = "Rotas públicas da API FarmaLíder em adaptadores e testes"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^hub/(operacao/pets/executor\.py|tests/test_real_read_probe\.py)$''']
+regexes = ['''^3200/farmalider/api/Delivery/$''', '''^3200/farmalider/api/Delivery/pedidos/farma$''', '''^3200/farmalider/api/Delivery/pedidos/pet$''']
+
+[[allowlists]]
+description = "Nome de cabeçalho HTTP em teste de correlação"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^hub/tests/test_cloud_source_checks\.py$''', '''^hub/tests/test_hybrid_receipt_hml\.py$''']
+regexes = ['''^X-N8N-Execution-Id$''']
+
+[[allowlists]]
+description = "Argumento nomeado da assinatura do plano financeiro"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^hub/nexoflow_hub/financial_pilot\.py$''']
+regexes = ['''^plan=signature$''']
+
+[[allowlists]]
+description = "Identificador da rotina de resumo no n8n, sem credencial"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^hub/central-web/src/monitoramento\.tsx$''']
+regexes = ['''^NfApiEnvio081700$''']

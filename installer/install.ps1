@@ -1,25 +1,32 @@
 ﻿[CmdletBinding()]
 param(
-    [switch]$NonInteractive
+    [switch]$NonInteractive,
+    [ValidateSet('Auto','Personal','Corporate')][string]$NetworkMode = 'Auto',
+    [ValidateSet('Preserve', 'Clean', 'Cancel')][string]$InstallMode = 'Preserve'
 )
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 $AppName = 'NexoFlow'
-$AppVersion = '1.0'
+$AppVersion = '1.5.65'
 $Publisher = 'Grupo Lider'
 $InstallDir = 'C:\NexoFlow'
 $DataDir = 'C:\NexoFlow Data'
 $PackageRoot = Split-Path -Parent $PSScriptRoot
 $PayloadDir = Join-Path $PackageRoot 'payload'
 $ManifestPath = Join-Path $PayloadDir 'payload manifest.json'
-$BundledPythonInstaller = Join-Path $PackageRoot 'prerequisites\python-3.14.8-amd64.exe'
+$PythonInstallerUrl = 'https://www.python.org/ftp/python/3.14.8/python-3.14.8-amd64.exe'
+$script:DownloadedPythonDirectory = $null
 $BundledPythonSha256 = '759be887b96e736a3ca886daf8d575f18fcae1a09efab6902f42d59e8999f8ef'
 $UninstallKey = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\NexoFlow'
 $AppKey = 'HKLM:\Software\Grupo Lider\NexoFlow'
 $script:OptionalUninstallerValidated = $true
+$script:OptionalNightValidated = $true
 $script:RollbackInstallDir = $null
+$script:RollbackUsesExistingRoot = $false
+$script:PreservedDataInPlace = $false
+$script:PreservedInstallNames = @()
 
 # Caminhos da instalação anterior, usados somente para migração para a marca NexoFlow.
 $LegacyInstallDir = 'C:\Weni\WeniWhatsAppAnalytics'
@@ -31,6 +38,79 @@ $SetupLogPath = Join-Path $env:TEMP 'NexoFlow-Setup.log'
 try {
     Start-Transcript -LiteralPath $SetupLogPath -Append -Force | Out-Null
 } catch { }
+
+# A existência das travas protege os dois perfis; não depende de arquivos antigos.
+function Enter-NexoMaintenance {
+    $script:NexoMaintenanceHandles = New-Object 'System.Collections.Generic.List[System.IDisposable]'
+    try {
+        foreach ($name in @('Local\NexoFlowOperationLock', 'Local\NexoFlowOperationLock_FARMA', 'Local\NexoFlowOperationLock_PET')) {
+            $created = $false
+            $handle = New-Object Threading.Mutex($false, $name, [ref]$created)
+            $script:NexoMaintenanceHandles.Add($handle)
+            if (-not $created) {
+                throw 'Existe uma carga Farma/Pets ou uma manutenção em andamento. Encerre as cargas antes de instalar/desinstalar.'
+            }
+        }
+    } catch {
+        Exit-NexoMaintenance
+        throw
+    }
+}
+function Exit-NexoMaintenance {
+    if ($script:NexoMaintenanceHandles) {
+        foreach ($handle in $script:NexoMaintenanceHandles) { $handle.Dispose() }
+        $script:NexoMaintenanceHandles.Clear()
+    }
+}
+
+function Test-SetupDirectHttps {
+    $response = $null
+    try {
+        $request = [Net.HttpWebRequest]::Create('https://pypi.org/simple/pip/')
+        $request.Proxy = $null
+        $request.UseDefaultCredentials = $false
+        $request.AllowAutoRedirect = $false
+        $request.Method = 'HEAD'
+        $request.Timeout = 5000
+        $response = $request.GetResponse()
+        return ([int]$response.StatusCode -ge 200 -and [int]$response.StatusCode -lt 300)
+    } catch [Net.WebException] {
+        if ($_.Exception.Response) { $_.Exception.Response.Close() }
+        return $false
+    } finally { if ($response) { $response.Close() } }
+}
+
+function Select-SetupNetwork {
+    if ($NetworkMode -ne 'Auto') { $env:NEXOFLOW_NETWORK_MODE = $NetworkMode.ToLowerInvariant(); return }
+    if ($env:NEXOFLOW_NETWORK_MODE -in @('personal','corporate')) { return }
+    if (Test-SetupDirectHttps) {
+        $env:NEXOFLOW_NETWORK_MODE = 'personal'
+        Write-Host '[OK] Conexão HTTPS direta confirmada.'
+        return
+    }
+    $recognizer = Join-Path $PayloadDir 'scripts/reconhecer_rede.ps1'
+    if ($NonInteractive) {
+        if ((Test-Path -LiteralPath $recognizer) -and ((& $recognizer) -eq 'corporate')) {
+            $env:NEXOFLOW_NETWORK_MODE = 'corporate'
+            return
+        }
+        throw 'HTTPS direto indisponível. Configure -NetworkMode Corporate para usar o proxy sem console.'
+    }
+    Write-Host 'A conexão HTTPS direta falhou. Deseja tentar pelo proxy?'
+    Write-Host '[1] PC pessoal / conexão direta autorizada'
+    Write-Host '[2] Rede corporativa / proxy obrigatório'
+    do {
+        $answer = Read-Host 'Rede [1/2; 0 cancela]'
+        if ($answer -notin @('1','2','0')) { Write-Host 'Opção inválida. Digite 1, 2 ou 0.' }
+    } until ($answer -in @('1','2','0'))
+    switch ($answer) {
+        '1' { $env:NEXOFLOW_NETWORK_MODE = 'personal' }
+        '2' { $env:NEXOFLOW_NETWORK_MODE = 'corporate' }
+        '0' { throw 'Seleção de rede cancelada antes da instalação.' }
+    }
+    if (Test-Path -LiteralPath $recognizer) { & $recognizer -Action Salvar -Mode $env:NEXOFLOW_NETWORK_MODE }
+    Write-Host '[INFO] Rede selecionada para o Setup e a instalação das dependências Python.'
+}
 
 function Write-Step([string]$Text) { Write-Host "`n==> $Text" -ForegroundColor Cyan }
 
@@ -52,7 +132,7 @@ function Ensure-Administrator {
         $powershellExe = 'powershell.exe'
     }
 
-    $argumentLine = '-NoLogo -NoProfile -ExecutionPolicy Bypass -File "{0}"' -f $PSCommandPath
+    $argumentLine = '-NoLogo -NoProfile -ExecutionPolicy Bypass -File "{0}" -NetworkMode {1}' -f $PSCommandPath, $NetworkMode
     try {
         $process = Start-Process -FilePath $powershellExe -ArgumentList $argumentLine -Verb RunAs -Wait -PassThru -ErrorAction Stop
         exit $process.ExitCode
@@ -73,20 +153,108 @@ function Show-Info([string]$Text, [string]$Title = $AppName) {
     } catch { Write-Host $Text }
 }
 
-function Get-Sha256File([string]$Path) {
-    $stream = $null
-    $sha = $null
-    try {
-        $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
-        $sha = [Security.Cryptography.SHA256]::Create()
-        $bytes = $sha.ComputeHash($stream)
-        return ([BitConverter]::ToString($bytes)).Replace('-', '').ToLowerInvariant()
-    } finally {
-        if ($sha) { $sha.Dispose() }
-        if ($stream) { $stream.Dispose() }
+function Get-Sha256File {
+    param(
+        [string]$Path,
+        [ValidateRange(0, 60)][double]$RetryTimeoutSeconds = 30,
+        [ValidateRange(1, 1000)][int]$RetryDelayMilliseconds = 500
+    )
+
+    # Uma leitura síncrona retida por um filtro do Windows não permite conferir
+    # o relógio. O worker mantém todo I/O fora do controle do prazo e do console.
+    if (-not ('NexoFlowHashJob' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Security.Cryptography;
+using System.Threading;
+public sealed class NexoFlowHashJob {
+    private readonly ManualResetEventSlim completed = new ManualResetEventSlim(false);
+    private volatile bool cancelled;
+    private volatile bool sharingBlocked;
+    public string Hash { get; private set; }
+    public Exception Error { get; private set; }
+    public bool SharingBlocked { get { return sharingBlocked; } }
+    public bool Wait(int milliseconds) { return completed.Wait(milliseconds); }
+    public void Cancel() { cancelled = true; }
+    public static NexoFlowHashJob Start(string path, int delay) {
+        NexoFlowHashJob job = new NexoFlowHashJob();
+        Thread worker = new Thread(delegate() { job.Run(path, delay); });
+        worker.IsBackground = true;
+        worker.Start();
+        return job;
+    }
+    private void Run(string path, int delay) {
+        try {
+            while (!cancelled) {
+                try {
+                    // Aceita handles que permitem leitura. Não escreve nem
+                    // desbloqueia arquivos; o manifesto continua obrigatório.
+                    using (FileStream stream = File.Open(path, FileMode.Open,
+                        FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
+                        long length = stream.Length;
+                        DateTime stamp = File.GetLastWriteTimeUtc(path);
+                        using (SHA256 sha = SHA256.Create()) {
+                            byte[] buffer = new byte[65536];
+                            int read;
+                            while ((read = stream.Read(buffer, 0, buffer.Length)) > 0) {
+                                if (cancelled) return;
+                                sha.TransformBlock(buffer, 0, read, buffer, 0);
+                            }
+                            if (cancelled) return;
+                            sha.TransformFinalBlock(buffer, 0, 0);
+                            if (stream.Length != length || File.GetLastWriteTimeUtc(path) != stamp)
+                                throw new IOException("O arquivo mudou durante a validação de integridade: " + path);
+                            Hash = BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant();
+                        }
+                    }
+                    return;
+                } catch (IOException failure) {
+                    int code = failure.HResult & 0xffff;
+                    if (code != 32 && code != 33) throw;
+                    sharingBlocked = true;
+                    Thread.Sleep(delay);
+                }
+            }
+        } catch (Exception failure) {
+            Error = failure;
+        } finally { completed.Set(); }
     }
 }
+'@
+    }
 
+    $job = [NexoFlowHashJob]::Start($Path, $RetryDelayMilliseconds)
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $waitingReported = $false
+    $lastReport = 0.0
+    try {
+        while ($true) {
+            $remainingMs = ($RetryTimeoutSeconds - $watch.Elapsed.TotalSeconds) * 1000
+            $waitMs = [int][Math]::Max(0, [Math]::Min(200, [Math]::Ceiling($remainingMs)))
+            if ($job.Wait($waitMs)) {
+                if ($job.Error) { throw $job.Error }
+                if ($job.Hash -notmatch '^[a-f0-9]{64}$') { throw "Leitura de integridade incompleta: $Path" }
+                return $job.Hash
+            }
+            if ($watch.Elapsed.TotalSeconds -ge $RetryTimeoutSeconds) {
+                if ($job.SharingBlocked) { $reason = 'o arquivo continua em uso' }
+                else { $reason = 'a leitura do arquivo não respondeu' }
+                throw [TimeoutException]::new("Não foi possível verificar a integridade de '$Path': $reason no prazo de $RetryTimeoutSeconds segundo(s). Aguarde a liberação do arquivo pelo Windows e tente novamente. A instalação não pode continuar sem validar esse componente.")
+            }
+            if ($job.SharingBlocked -and -not $waitingReported) {
+                Write-Host "[AVISO] Arquivo em uso; aguardando liberação para validar a integridade: $Path (até $RetryTimeoutSeconds s)." -ForegroundColor Yellow
+                $waitingReported = $true
+            }
+            if (($watch.Elapsed.TotalSeconds - $lastReport) -ge 5) {
+                $elapsed = [int]$watch.Elapsed.TotalSeconds
+                $remaining = [int][Math]::Ceiling($RetryTimeoutSeconds - $watch.Elapsed.TotalSeconds)
+                Write-Host "[INFO] Validando integridade: $Path | espera: $elapsed s | prazo restante: $remaining s."
+                $lastReport = $watch.Elapsed.TotalSeconds
+            }
+        }
+    } finally { $job.Cancel() }
+}
 
 function Test-PythonInterpreter {
     param(
@@ -485,7 +653,7 @@ Nenhuma instalação compatível do Python foi localizada pelo NexoFlow.
 
 O NexoFlow Analytics requer Python 3.11 ou superior, 64 bits.
 
-Este pacote já inclui o instalador do Python 3.14.8 x64. Deseja abri-lo agora?
+O Setup pode baixar o instalador oficial do Python 3.14.8 x64 pela internet e conferir sua integridade. Deseja continuar?
 
 Se o Python 3.14.8 já estiver instalado, o próprio instalador poderá oferecer opções de manutenção/reparo. Enquanto você conclui a instalação ou o reparo, o NexoFlow verificará o interpretador em segundo plano e continuará assim que ele estiver disponível.
 
@@ -507,6 +675,25 @@ O NexoFlow NÃO instalará Python 3.12 e NÃO usará WinGet.
     }
 }
 
+function Get-VerifiedPythonInstaller {
+    $directory = Join-Path ([IO.Path]::GetTempPath()) ('NexoFlow-Python-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $directory -ErrorAction Stop | Out-Null
+    $script:DownloadedPythonDirectory = $directory
+    $installer = Join-Path $directory 'python-3.14.8-amd64.exe'
+    try {
+        Write-Step 'Baixando Python 3.14.8 x64 do site oficial'
+        Invoke-WebRequest -Uri $PythonInstallerUrl -OutFile $installer -UseBasicParsing -TimeoutSec 180 -ErrorAction Stop
+        if ((Get-Sha256File -Path $installer) -ne $BundledPythonSha256) {
+            throw 'Falha de integridade no instalador oficial do Python 3.14.8.'
+        }
+        return $installer
+    } catch {
+        Remove-Item -LiteralPath $directory -Recurse -Force -ErrorAction SilentlyContinue
+        $script:DownloadedPythonDirectory = $null
+        throw 'Não foi possível obter e validar o Python oficial. Confira a conexão ou instale Python 3.11 ou superior x64 pelo site python.org e execute o Setup novamente.'
+    }
+}
+
 function Install-PythonIfNeeded {
     $python = Get-CompatiblePython
     if ($python) {
@@ -523,16 +710,14 @@ function Install-PythonIfNeeded {
         throw 'O Python 3.11 ou superior, 64 bits, é necessário para executar o NexoFlow Analytics. A instalação foi cancelada pelo usuário.'
     }
 
-    if (-not (Test-Path -LiteralPath $BundledPythonInstaller -PathType Leaf)) {
-        throw "O instalador incluído do Python 3.14.8 não foi encontrado em: $BundledPythonInstaller"
-    }
+    $BundledPythonInstaller = Get-VerifiedPythonInstaller
 
     $actualHash = Get-Sha256File -Path $BundledPythonInstaller
     if ($actualHash -ne $BundledPythonSha256) {
-        throw 'Falha de integridade no instalador incluído do Python 3.14.8.'
+        throw 'Falha de integridade no instalador oficial do Python 3.14.8.'
     }
 
-    Write-Step 'Abrindo Python 3.14.8 x64 incluído no pacote'
+    Write-Step 'Abrindo Python 3.14.8 x64 verificado'
     Write-Host '[INFO] Conclua a instalação ou o reparo do Python na janela que será aberta.' -ForegroundColor Yellow
     Write-Host '[INFO] O NexoFlow verificará o Python em segundo plano e continuará assim que ele estiver disponível.' -ForegroundColor Yellow
 
@@ -617,19 +802,69 @@ Abra o atalho "Python 3.14.8" uma vez para confirmar que o interpretador inicia 
 
 }
 
-function Confirm-Update {
-    if ($NonInteractive) { return $true }
-
+function Show-InstallModeDialog {
+    Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+    $form = New-Object System.Windows.Forms.Form
     try {
-        Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
-        $result = [System.Windows.Forms.MessageBox]::Show(
-            "Uma instalação do $AppName já existe.`n`nDeseja atualizar/reinstalar mantendo configurações, credenciais e logs?",
-            "$AppName - Atualização", 'OKCancel', 'Question')
-        return ($result -eq [System.Windows.Forms.DialogResult]::OK)
-    } catch {
-        $answer = Read-Host 'Instalação existente encontrada. Atualizar/reinstalar? (S/N)'
-        return ($answer -match '^[Ss]')
+        $form.Name = 'NexoFlowInstallMode'
+        $form.Text = 'NexoFlow — Instalação'
+        $form.ClientSize = New-Object System.Drawing.Size(660, 285)
+        $form.StartPosition = 'CenterScreen'
+        $form.FormBorderStyle = 'FixedDialog'
+        $form.MaximizeBox = $false
+        $form.MinimizeBox = $false
+        $form.AutoScaleMode = 'Font'
+        $form.Font = [Drawing.SystemFonts]::MessageBoxFont
+
+        $label = New-Object System.Windows.Forms.Label
+        $label.Location = New-Object System.Drawing.Point(20, 20)
+        $label.Size = New-Object System.Drawing.Size(620, 185)
+        $label.Text = "Já existem arquivos do NexoFlow neste computador.`n`nAtualizar mantendo dados: conserva configurações, credenciais, logs e estado local.`n`nInstalação limpa: reinicia esses dados para FarmaLíder e Pets Líder, mas mantém a credencial Meta (token e contas permitidas). Os demais acessos precisam ser configurados novamente.`n`nImportações são preservadas nas duas opções."
+        $form.Controls.Add($label)
+
+        foreach ($choice in @(
+            @{ Name = 'Preserve'; Text = 'Atualizar mantendo dados'; X = 20; Width = 260; Result = [Windows.Forms.DialogResult]::Yes },
+            @{ Name = 'Clean'; Text = 'Instalação limpa'; X = 295; Width = 200; Result = [Windows.Forms.DialogResult]::No },
+            @{ Name = 'Cancel'; Text = 'Cancelar'; X = 510; Width = 130; Result = [Windows.Forms.DialogResult]::Cancel }
+        )) {
+            $button = New-Object System.Windows.Forms.Button
+            $button.Name = $choice.Name
+            $button.Text = $choice.Text
+            $button.Location = New-Object System.Drawing.Point($choice.X, 230)
+            $button.Size = New-Object System.Drawing.Size($choice.Width, 35)
+            $button.DialogResult = $choice.Result
+            $form.Controls.Add($button)
+            if ($choice.Name -eq 'Preserve') { $form.AcceptButton = $button }
+            if ($choice.Name -eq 'Cancel') { $form.CancelButton = $button }
+        }
+        switch ($form.ShowDialog()) {
+            ([Windows.Forms.DialogResult]::Yes) { return 'Preserve' }
+            ([Windows.Forms.DialogResult]::No) { return 'Clean' }
+            default { return 'Cancel' }
+        }
+    } finally { $form.Dispose() }
+}
+
+function Read-InstallModeFromConsole {
+    while ($true) {
+        Write-Host '[1] Atualizar mantendo configurações, credenciais, logs e estado local'
+        Write-Host '[2] Instalação limpa — reiniciar dados, mantendo o token e as contas Meta'
+        Write-Host '[0] Cancelar'
+        Write-Host 'Os arquivos de importacoes serão preservados.'
+        switch ((Read-Host 'Escolha uma opção')) {
+            '1' { return 'Preserve' }
+            '2' { return 'Clean' }
+            '0' { return 'Cancel' }
+            '' { return 'Cancel' }
+            default { Write-Host '[AVISO] Opção inválida. Tente novamente.' }
+        }
     }
+}
+
+function Select-InstallMode {
+    if ($NonInteractive) { return $InstallMode }
+    try { return Show-InstallModeDialog }
+    catch { return Read-InstallModeFromConsole }
 }
 
 function Validate-Payload {
@@ -638,6 +873,8 @@ function Validate-Payload {
 
     $script:OptionalUninstallerValidated = $true
     $optionalRelative = 'NexoFlow Uninstall.exe'
+    $script:OptionalNightValidated = $true
+    $nightRelative = 'NexoFlow Noturno.exe'
     $manifest = Get-Content -LiteralPath $ManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
     $count = 0
 
@@ -652,6 +889,11 @@ function Validate-Payload {
                 Write-Warning "$optionalRelative foi removido ou bloqueado antes da instalação. Como ele é opcional, o Setup continuará normalmente."
                 continue
             }
+            if ($relative -eq $nightRelative) {
+                $script:OptionalNightValidated = $false
+                Write-Warning 'Launcher EXE do Noturno indisponível. A entrada em script será validada e usada no atalho.'
+                continue
+            }
             throw "Arquivo ausente no pacote: $relative"
         }
 
@@ -661,6 +903,17 @@ function Validate-Payload {
             if ($relative -eq $optionalRelative) {
                 $script:OptionalUninstallerValidated = $false
                 Write-Warning "Não foi possível validar $optionalRelative. O componente será ignorado e o Setup continuará."
+                continue
+            }
+            $failure = $_.Exception
+            while ($failure.InnerException) { $failure = $failure.InnerException }
+            if ($relative -eq $nightRelative -and (
+                $failure -is [UnauthorizedAccessException] -or
+                $failure -is [IO.FileNotFoundException] -or
+                $failure -is [TimeoutException]
+            )) {
+                $script:OptionalNightValidated = $false
+                Write-Warning 'O Windows não liberou a leitura do launcher EXE do Noturno. Ele ficará fora da instalação; o atalho usará a entrada em script validada.'
                 continue
             }
             throw
@@ -678,7 +931,35 @@ function Validate-Payload {
         $count++
     }
 
+    if (-not $script:OptionalNightValidated) {
+        foreach ($required in @('comandos/executar_noturno.bat', 'app/run_noturno_console.py', 'app/run_noturno.py')) {
+            $entries = @($manifest.files | Where-Object { $_.path -ceq $required })
+            if ($entries.Count -ne 1 -or ([string]$entries[0].sha256) -notmatch '^[a-fA-F0-9]{64}$') {
+                throw "Entrada em script do Noturno ausente ou inválida no manifesto: $required"
+            }
+        }
+    }
     Write-Host "[OK] Integridade dos componentes obrigatórios validada ($count arquivos)." -ForegroundColor Green
+}
+
+function Validate-InstalledPayload {
+    # A origem pode ter sido alterada após o primeiro hash. Confere a cópia
+    # final com o manifesto antes de executar BAT/Python ou restaurar dados.
+    $manifest = Get-Content -LiteralPath $ManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    foreach ($entry in $manifest.files) {
+        $relative = [string]$entry.path
+        if ($relative -in @('payload manifest.json', 'NexoFlow Uninstall.exe', 'NexoFlow Noturno.exe')) { continue }
+        $top = ($relative -split '[\\/]')[0]
+        if ($script:PreservedInstallNames -contains $top) { continue }
+        $target = Join-Path $InstallDir $relative
+        if (-not (Test-Path -LiteralPath $target -PathType Leaf)) {
+            throw "Arquivo obrigatório ausente após a cópia: $relative"
+        }
+        if ((Get-Sha256File -Path $target) -cne ([string]$entry.sha256).ToLowerInvariant()) {
+            throw "Falha de integridade no arquivo instalado: $relative"
+        }
+    }
+    Write-Host '[OK] Cópia instalada validada antes da execução.' -ForegroundColor Green
 }
 
 function Ensure-InstalledPayloadFile([string]$RelativePath) {
@@ -719,6 +1000,35 @@ function Ensure-InstalledPayloadFile([string]$RelativePath) {
     }
 
     Write-Host "[OK] $RelativePath validado no destino." -ForegroundColor Green
+}
+
+function Install-OptionalNightLauncher {
+    # O motor Python, o BAT e o ícone são obrigatórios e já foram validados.
+    # Um EXE que o Windows não permite ler/copiar nunca é usado como atalho.
+    if (-not $script:OptionalNightValidated) { return $false }
+    $relative = 'NexoFlow Noturno.exe'
+    $source = Join-Path $PayloadDir $relative
+    $target = Join-Path $InstallDir $relative
+    $manifest = Get-Content -LiteralPath $ManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $entry = @($manifest.files | Where-Object { $_.path -ceq $relative })
+    if ($entry.Count -ne 1) { throw 'Manifesto do Noturno ausente ou duplicado.' }
+    try {
+        Copy-Item -LiteralPath $source -Destination $target -Force -ErrorAction Stop
+        $hash = Get-Sha256File -Path $target
+    } catch {
+        $failure = $_.Exception
+        while ($failure.InnerException) { $failure = $failure.InnerException }
+        if ($failure -is [UnauthorizedAccessException] -or $failure -is [IO.IOException] -or $failure -is [TimeoutException] -or $failure -is [Management.Automation.ItemNotFoundException]) {
+            Write-Warning 'Launcher EXE do Noturno indisponível no destino. O atalho usará a entrada em script validada.'
+            if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force -ErrorAction Stop }
+            return $false
+        }
+        throw
+    }
+    if ($hash -cne ([string]$entry[0].sha256).ToLowerInvariant()) {
+        throw 'Falha de integridade no launcher EXE instalado do Noturno.'
+    }
+    return $true
 }
 
 function Install-OptionalUninstaller {
@@ -837,15 +1147,154 @@ function Restore-PrivateData([string]$Backup, [string]$Target) {
     }
 }
 
+function Restore-MetaAdsCredentials([string]$Backup, [string]$Target) {
+    # A credencial contém token e allowlist. Copiar bytes privados não exige
+    # interpretar, imprimir ou validar o token durante a instalação.
+    $relative = 'credentials\mcp\meta_ads_credentials.json'
+    $source = Join-Path $Backup $relative
+    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { return }
+    foreach ($path in @((Join-Path $Backup 'credentials'), (Join-Path $Backup 'credentials\mcp'), $source)) {
+        $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw 'Credencial Meta vinculada externamente; recuperação automática interrompida.'
+        }
+    }
+    $destination = Join-Path $Target $relative
+    if (Test-Path -LiteralPath $destination -PathType Leaf) { return }
+    if (Test-Path -LiteralPath $destination) { throw 'Destino da credencial Meta não é um arquivo.' }
+    foreach ($path in @($Target, (Join-Path $Target 'credentials'), (Join-Path $Target 'credentials\mcp'))) {
+        if (Test-Path -LiteralPath $path) {
+            $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw 'Destino da credencial Meta contém link/junção; recuperação interrompida.'
+            }
+        }
+    }
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
+    [IO.File]::Copy($source, $destination, $false)
+}
+
+function Test-PrivateInstallEntry([string]$Name) {
+    return $Name -in @('secrets_config.py', 'credentials', 'logs', 'importacoes')
+}
+
+function Copy-ProgramPayload {
+    param([ValidateSet('Preserve', 'Clean')][string]$Mode = 'Preserve')
+    foreach ($entry in (Get-ChildItem -LiteralPath $PayloadDir -Force)) {
+        if ($entry.Name -in @('payload manifest.json', 'NexoFlow Uninstall.exe', 'NexoFlow Noturno.exe')) { continue }
+        $destination = Join-Path $InstallDir $entry.Name
+        if ($Mode -eq 'Preserve' -and (Test-PrivateInstallEntry $entry.Name) -and (Test-Path -LiteralPath $destination)) { continue }
+        Copy-Item -LiteralPath $entry.FullName -Destination $InstallDir -Recurse -Force -ErrorAction Stop
+    }
+}
+
+function Restore-MissingPrivateData([string]$Backup, [string]$Target) {
+    if (-not (Test-Path -LiteralPath $Backup -PathType Container)) { return }
+    # TEMP pode usar RUNNER~1 enquanto o provider expande para runneradmin.
+    # O prefixo e os arquivos precisam usar a mesma representação antes do Substring.
+    $Backup = (Get-Item -LiteralPath $Backup -Force -ErrorAction Stop).FullName.TrimEnd('\')
+    $backupPrefix = $Backup + '\'
+    foreach ($name in @('secrets_config.py', 'credentials', 'logs', 'importacoes')) {
+        $source = Join-Path $Backup $name
+        if (-not (Test-Path -LiteralPath $source)) { continue }
+        $entry = Get-Item -LiteralPath $source -Force -ErrorAction Stop
+        if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Backup privado contém link/junção; recuperação automática interrompida.' }
+        $source = $entry.FullName
+        $files = if ($entry.PSIsContainer) { @(Get-ChildItem -LiteralPath $source -Recurse -Force -File -ErrorAction Stop) } else { @($entry) }
+        foreach ($file in $files) {
+            if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Backup privado contém arquivo vinculado; recuperação automática interrompida.' }
+            if (-not $file.FullName.StartsWith($backupPrefix, [StringComparison]::OrdinalIgnoreCase)) { throw 'Arquivo privado fora do backup normalizado; recuperação interrompida.' }
+            $relative = $file.FullName.Substring($backupPrefix.Length)
+            $destination = Join-Path $Target $relative
+            # Não apagar/recriar diretórios, nem sobrescrever estado, mesmo com handles abertos.
+            if (Test-Path -LiteralPath $destination) {
+                if ($name -ne 'importacoes') { continue }
+                $sourceHash = Get-Sha256File -Path $file.FullName
+                if ((Get-Sha256File -Path $destination) -eq $sourceHash) { continue }
+                $withinImports = $file.FullName.Substring($source.TrimEnd('\').Length).TrimStart('\')
+                $destination = Join-Path (Join-Path (Join-Path $Target 'importacoes\historico_preservado') $sourceHash) $withinImports
+                if (Test-Path -LiteralPath $destination) {
+                    if ((Get-Sha256File -Path $destination) -ne $sourceHash) { throw 'Histórico de importações inconsistente; cópias anteriores preservadas.' }
+                    continue
+                }
+            }
+            $parent = Split-Path -Parent $destination
+            $check = $parent
+            while ($check -and $check.Length -ge $Target.TrimEnd('\').Length) {
+                if (Test-Path -LiteralPath $check) {
+                    $existing = Get-Item -LiteralPath $check -Force -ErrorAction Stop
+                    if ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Destino privado contém link/junção; recuperação automática interrompida.' }
+                }
+                if ($check -eq $Target.TrimEnd('\')) { break }
+                $check = Split-Path -Parent $check
+            }
+            New-Item -ItemType Directory -Force -Path $parent | Out-Null
+            [IO.File]::Copy($file.FullName, $destination, $false)
+        }
+    }
+}
+
+function Restore-SetupData {
+    param(
+        [string]$BackupRoot,
+        [string]$Target,
+        [ValidateSet('Preserve', 'Clean')][string]$Mode,
+        [switch]$KeepExistingData
+    )
+    if ($Mode -eq 'Preserve' -and $KeepExistingData) {
+        # Prioridade: instalação atual, dados migrados e, por último, estrutura legada.
+        foreach ($name in @('installed', 'preserved', 'legacy installed', 'legacy preserved')) {
+            Restore-MissingPrivateData -Backup (Join-Path $BackupRoot $name) -Target $Target
+        }
+        return
+    }
+    if ($Mode -eq 'Clean') {
+        # Exceção explícita da instalação limpa: conservar token e contas Meta.
+        # Priorizar a instalação atual; nunca sobrescrever uma credencial presente.
+        foreach ($name in @('installed', 'preserved', 'legacy installed', 'legacy preserved')) {
+            Restore-MetaAdsCredentials -Backup (Join-Path $BackupRoot $name) -Target $Target
+        }
+    }
+    foreach ($name in @('legacy preserved', 'legacy installed', 'preserved', 'installed')) {
+        $backup = Join-Path $BackupRoot $name
+        if ($Mode -eq 'Preserve') {
+            Restore-PrivateData -Backup $backup -Target $Target
+        } else {
+            # Exports do usuário são documentos, não configuração ou estado da aplicação.
+            $imports = Join-Path $backup 'importacoes'
+            if (Test-Path -LiteralPath $imports -PathType Container) {
+                Copy-ImportDirectory -Source $imports -Target (Join-Path $Target 'importacoes')
+            }
+        }
+    }
+}
+
+function Get-SetupNetworkSettingsDirectory([string]$BackupRoot) {
+    foreach ($name in @('installed', 'preserved', 'legacy installed', 'legacy preserved')) {
+        $directory = Join-Path $BackupRoot $name
+        if (Test-Path -LiteralPath (Join-Path $directory 'secrets_config.py') -PathType Leaf) {
+            return $directory
+        }
+    }
+    return $null
+}
+
+function Test-InstalledProcessPath([string]$Path) {
+    if (-not $Path) { return $false }
+    try {
+        $prefix = ([IO.Path]::GetFullPath($InstallDir)).TrimEnd('\') + '\'
+        return ([IO.Path]::GetFullPath($Path)).StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
+    } catch { return $false }
+}
+
 function Stop-InstalledNexoFlowProcesses {
     if (-not (Test-Path -LiteralPath $InstallDir -PathType Container)) { return }
 
-    $prefix = ([IO.Path]::GetFullPath($InstallDir)).TrimEnd('\\') + '\\'
     $targets = @()
     foreach ($process in (Get-Process -ErrorAction SilentlyContinue)) {
         try {
             $path = [string]$process.Path
-            if ($path -and $path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+            if (Test-InstalledProcessPath $path) {
                 $targets += $process
             }
         } catch { }
@@ -891,24 +1340,84 @@ function Remove-DirectoryWithRetry {
     return $false
 }
 
+function Move-InstallEntry([string]$Source, [string]$Destination) {
+    # Origem e rollback são irmãos no mesmo volume: não copiar/remover parcialmente.
+    $entry = Get-Item -LiteralPath $Source -Force -ErrorAction Stop
+    if ($entry.PSIsContainer) {
+        [IO.Directory]::Move($Source, $Destination)
+    } else {
+        [IO.File]::Move($Source, $Destination)
+    }
+}
+
 function Stage-ExistingInstall {
+    param([ValidateSet('Preserve', 'Clean')][string]$Mode = 'Preserve')
+    $script:PreservedDataInPlace = $Mode -eq 'Preserve'
+    $script:PreservedInstallNames = @()
     if (-not (Test-Path -LiteralPath $InstallDir -PathType Container)) { return $null }
 
     $rollback = "$InstallDir.__rollback__.$([guid]::NewGuid().ToString('N'))"
     $lastError = $null
+    $script:RollbackUsesExistingRoot = $false
 
-    for ($attempt = 1; $attempt -le 20; $attempt++) {
-        try {
-            Move-Item -LiteralPath $InstallDir -Destination $rollback -Force -ErrorAction Stop
-            Write-Host "[OK] Instalação anterior preservada para rollback seguro." -ForegroundColor Green
-            return $rollback
-        } catch {
-            $lastError = $_.Exception.Message
-            Start-Sleep -Milliseconds 500
+    if ($Mode -eq 'Clean') {
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+            try {
+                [IO.Directory]::Move($InstallDir, $rollback)
+                Write-Host "[OK] Instalação anterior preservada para rollback seguro." -ForegroundColor Green
+                return $rollback
+            } catch {
+                $lastError = $_.Exception.Message
+                Start-Sleep -Milliseconds 300
+            }
         }
     }
 
-    throw "Não foi possível preparar a atualização segura de $InstallDir. A instalação anterior foi mantida intacta. Feche terminais/Explorer nessa pasta e tente novamente. Detalhe: $lastError"
+    # Um terminal/Explorer pode manter um handle na raiz, sem bloquear os arquivos.
+    # Preservar a raiz evita exigir sua renomeação, mantendo rollback completo.
+    if ($Mode -eq 'Preserve') {
+        Write-Host '[INFO] Dados locais mantidos no lugar; preparando rollback dos arquivos do programa.' -ForegroundColor DarkYellow
+    } else {
+        Write-Host '[INFO] A pasta principal não pode ser renomeada. Preparando atualização sem movê-la.' -ForegroundColor DarkYellow
+    }
+    $moved = New-Object 'System.Collections.Generic.List[string]'
+    $probe = Join-Path $InstallDir ('.nexoflow-write-probe-' + [guid]::NewGuid().ToString('N'))
+    try {
+        $rootEntry = Get-Item -LiteralPath $InstallDir -Force -ErrorAction Stop
+        if ($rootEntry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw 'A pasta da instalação é um link/junção e não pode ser atualizada por este modo.'
+        }
+        [IO.File]::WriteAllText($probe, '')
+        [IO.File]::Delete($probe)
+        New-Item -ItemType Directory -Path $rollback -ErrorAction Stop | Out-Null
+        foreach ($entry in (Get-ChildItem -LiteralPath $InstallDir -Force | Sort-Object Name)) {
+            if ($Mode -eq 'Preserve' -and (Test-PrivateInstallEntry $entry.Name)) {
+                $script:PreservedInstallNames += $entry.Name
+                continue
+            }
+            Move-InstallEntry -Source $entry.FullName -Destination (Join-Path $rollback $entry.Name)
+            $moved.Add($entry.Name)
+        }
+        $script:RollbackUsesExistingRoot = $true
+        Write-Host '[OK] Conteúdo anterior preservado para rollback; pasta principal mantida.' -ForegroundColor Green
+        return $rollback
+    } catch {
+        $lastError = $_.Exception.Message
+        $restored = $true
+        for ($index = $moved.Count - 1; $index -ge 0; $index--) {
+            $name = $moved[$index]
+            try {
+                Move-InstallEntry -Source (Join-Path $rollback $name) -Destination (Join-Path $InstallDir $name)
+            } catch { $restored = $false }
+        }
+        if ($restored) {
+            if (Test-Path -LiteralPath $rollback) { [IO.Directory]::Delete($rollback) }
+            throw "Não foi possível preparar a atualização segura de $InstallDir. Os arquivos anteriores foram preservados. Feche as rotinas do NexoFlow e tente novamente. Se persistir, verifique o acesso à pasta com o suporte de TI. Detalhe: $lastError"
+        }
+        throw "A atualização não foi iniciada. Alguns arquivos anteriores permanecem preservados em $rollback; mantenha essa pasta para recuperação. Detalhe: $lastError"
+    } finally {
+        if (Test-Path -LiteralPath $probe) { Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue }
+    }
 }
 
 function Restore-PreviousInstall {
@@ -919,6 +1428,26 @@ function Restore-PreviousInstall {
     }
 
     Stop-InstalledNexoFlowProcesses
+
+    if ($script:RollbackUsesExistingRoot) {
+        try {
+            New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+            foreach ($entry in (Get-ChildItem -LiteralPath $InstallDir -Force)) {
+                if ($script:PreservedDataInPlace -and (Test-PrivateInstallEntry $entry.Name)) { continue }
+                if (-not (Remove-DirectoryWithRetry -Path $entry.FullName -Attempts 3)) { return $false }
+            }
+            foreach ($entry in (Get-ChildItem -LiteralPath $RollbackPath -Force)) {
+                Move-InstallEntry -Source $entry.FullName -Destination (Join-Path $InstallDir $entry.Name)
+            }
+            [IO.Directory]::Delete($RollbackPath)
+            $script:RollbackUsesExistingRoot = $false
+            Write-Host '[OK] Instalação anterior restaurada; pasta principal mantida.' -ForegroundColor Green
+            return $true
+        } catch {
+            Write-Warning "Não foi possível concluir o rollback. Preserve $RollbackPath para recuperação. Detalhe: $($_.Exception.Message)"
+            return $false
+        }
+    }
 
     if (Test-Path -LiteralPath $InstallDir) {
         if (-not (Remove-DirectoryWithRetry -Path $InstallDir -Attempts 20)) {
@@ -974,12 +1503,13 @@ public static class NexoFlowShellIconRefresh {
     }
 }
 
-function Create-Shortcut([string]$ShortcutPath,[string]$TargetPath,[string]$WorkingDirectory,[string]$Description,[string]$IconPath) {
+function Create-Shortcut([string]$ShortcutPath,[string]$TargetPath,[string]$WorkingDirectory,[string]$Description,[string]$IconPath,[string]$Arguments = "") {
     $parent = Split-Path -Parent $ShortcutPath
     if ($parent) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
     $shell = New-Object -ComObject WScript.Shell
     $shortcut = $shell.CreateShortcut($ShortcutPath)
     $shortcut.TargetPath = $TargetPath
+    $shortcut.Arguments = $Arguments
     $shortcut.WorkingDirectory = $WorkingDirectory
     $shortcut.Description = $Description
     if (Test-Path -LiteralPath $IconPath) { $shortcut.IconLocation = "$IconPath,0" }
@@ -1025,14 +1555,31 @@ function Remove-LegacyBrand {
 }
 
 $backupDir = $null
+$previousNetworkMode = $env:NEXOFLOW_NETWORK_MODE
 try {
     Write-Host '==========================================================' -ForegroundColor DarkCyan
-    Write-Host ' NexoFlow - Instalador' -ForegroundColor Cyan
+    Write-Host " NexoFlow $AppVersion - Instalação e atualização" -ForegroundColor Cyan
     Write-Host '==========================================================' -ForegroundColor DarkCyan
     Ensure-Administrator
+    Enter-NexoMaintenance
 
     Write-Step 'Validando integridade do pacote'
     Validate-Payload
+    Select-SetupNetwork
+
+    $selectedMode = $InstallMode
+    $hasPreviousData = @($InstallDir, $DataDir, $LegacyInstallDir, $LegacyDataDir) | Where-Object { Test-Path -LiteralPath $_ -PathType Container }
+    if ($hasPreviousData) { $selectedMode = Select-InstallMode }
+    if ($selectedMode -eq 'Cancel') {
+        Write-Host '[INFO] Instalação cancelada pelo usuário. Nenhum arquivo instalado foi alterado.'
+        try { Stop-Transcript | Out-Null } catch { }
+        exit 2
+    }
+    if ($selectedMode -eq 'Clean') {
+        Write-Host '[INFO] Instalação limpa: configurações, credenciais locais, logs e estado serão reiniciados; importacoes e a credencial Meta (token/contas permitidas) serão preservados.'
+    } else {
+        Write-Host '[INFO] Atualização mantendo configurações, credenciais, logs e estado local.'
+    }
 
     Write-Step 'Verificando requisito Python'
     $pythonExe = Install-PythonIfNeeded
@@ -1040,7 +1587,6 @@ try {
     $pythonScripts = Join-Path $pythonDir 'Scripts'
     $env:Path = "$pythonDir;$pythonScripts;$env:Path"
     if (Test-Path -LiteralPath $InstallDir -PathType Container) {
-        if (-not (Confirm-Update)) { Write-Host '[INFO] Instalação cancelada pelo usuário.'; try { Stop-Transcript | Out-Null } catch { }; exit 2 }
         Write-Step 'Fechando processos da instalação anterior'
         Stop-InstalledNexoFlowProcesses
     }
@@ -1048,31 +1594,39 @@ try {
     $backupDir = Join-Path $env:TEMP ('NexoFlow Setup ' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
 
-    Write-Step 'Preservando configurações, credenciais e logs existentes'
+    Write-Step 'Preparando recuperação da instalação em caso de falha'
     Backup-PrivateData -Source $LegacyDataDir -Backup (Join-Path $backupDir 'legacy preserved')
     Backup-PrivateData -Source $LegacyInstallDir -Backup (Join-Path $backupDir 'legacy installed')
     Backup-PrivateData -Source $DataDir -Backup (Join-Path $backupDir 'preserved')
     Backup-PrivateData -Source $InstallDir -Backup (Join-Path $backupDir 'installed')
 
     Write-Step "Instalando arquivos em $InstallDir"
-    $script:RollbackInstallDir = Stage-ExistingInstall
+    $script:RollbackInstallDir = Stage-ExistingInstall -Mode $selectedMode
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-    # O launcher NexoFlow Uninstall.exe é opcional e pode ser bloqueado por EDR/antivírus.
-    # Ele é copiado separadamente em modo tolerante para nunca reprovar o Setup.
-    Get-ChildItem -LiteralPath $PayloadDir -Force | Where-Object { $_.Name -notin @('payload manifest.json','NexoFlow Uninstall.exe') } | ForEach-Object {
-        Copy-Item -LiteralPath $_.FullName -Destination $InstallDir -Recurse -Force
-    }
+    Copy-ProgramPayload -Mode $selectedMode
 
-    # Ordem: legado primeiro; dados de uma instalação NexoFlow existente prevalecem.
-    Restore-PrivateData -Backup (Join-Path $backupDir 'legacy preserved') -Target $InstallDir
-    Restore-PrivateData -Backup (Join-Path $backupDir 'legacy installed') -Target $InstallDir
-    Restore-PrivateData -Backup (Join-Path $backupDir 'preserved') -Target $InstallDir
-    Restore-PrivateData -Backup (Join-Path $backupDir 'installed') -Target $InstallDir
+    Write-Step 'Conferindo integridade dos arquivos copiados'
+    Validate-InstalledPayload
+
+    Restore-SetupData -BackupRoot $backupDir -Target $InstallDir -Mode $selectedMode -KeepExistingData:($selectedMode -eq 'Preserve')
     New-Item -ItemType Directory -Force -Path (Join-Path $InstallDir 'importacoes') | Out-Null
 
-    Write-Step 'Preparando ambiente Python e dependências'
+    Write-Step 'Preparando Python e dependências na rota de rede selecionada'
     $oldInstaller = $env:NEXOFLOW_INSTALLER
     $oldPythonExe = $env:NEXOFLOW_PYTHON_EXE
+    $oldSetupPythonPath = $env:PYTHONPATH
+    $oldSetupNetworkConfig = $env:NEXOFLOW_SETUP_NETWORK_CONFIG
+    $oldSetupProfile = $env:NEXOFLOW_PERFIL
+    $env:NEXOFLOW_PERFIL = 'FARMA'
+    if ($selectedMode -eq 'Clean') {
+        $networkSettings = Get-SetupNetworkSettingsDirectory -BackupRoot $backupDir
+        if ($networkSettings) {
+            # A configuração permanece no backup privado, fora da instalação limpa.
+            $env:PYTHONPATH = "$networkSettings;$oldSetupPythonPath"
+            $env:NEXOFLOW_SETUP_NETWORK_CONFIG = '1'
+            Write-Host '[INFO] Configuração de rede anterior disponível somente durante a preparação das dependências.'
+        }
+    }
     $env:NEXOFLOW_INSTALLER = '1'
     $env:NEXOFLOW_PYTHON_EXE = $pythonExe
     Push-Location $InstallDir
@@ -1081,6 +1635,9 @@ try {
         Pop-Location
         if ($null -eq $oldInstaller) { Remove-Item Env:NEXOFLOW_INSTALLER -ErrorAction SilentlyContinue } else { $env:NEXOFLOW_INSTALLER = $oldInstaller }
         if ($null -eq $oldPythonExe) { Remove-Item Env:NEXOFLOW_PYTHON_EXE -ErrorAction SilentlyContinue } else { $env:NEXOFLOW_PYTHON_EXE = $oldPythonExe }
+        if ($null -eq $oldSetupPythonPath) { Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue } else { $env:PYTHONPATH = $oldSetupPythonPath }
+        if ($null -eq $oldSetupNetworkConfig) { Remove-Item Env:NEXOFLOW_SETUP_NETWORK_CONFIG -ErrorAction SilentlyContinue } else { $env:NEXOFLOW_SETUP_NETWORK_CONFIG = $oldSetupNetworkConfig }
+        if ($null -eq $oldSetupProfile) { Remove-Item Env:NEXOFLOW_PERFIL -ErrorAction SilentlyContinue } else { $env:NEXOFLOW_PERFIL = $oldSetupProfile }
     }
     if ($installRc -ne 0) { throw "A preparação do ambiente Python falhou (código $installRc). Os arquivos e dados privados foram preservados." }
 
@@ -1089,10 +1646,19 @@ try {
         Ensure-InstalledPayloadFile -RelativePath $requiredFile
     }
 
+    foreach ($nightFile in @('app/run_noturno.py', 'app/run_noturno_console.py', 'comandos/executar_noturno.bat', 'assets\NexoFlow_Noturno.ico')) {
+        Ensure-InstalledPayloadFile -RelativePath $nightFile
+    }
+
+    Write-Step 'Configurando entrada do NexoFlow Noturno'
+    $nightLauncherAvailable = Install-OptionalNightLauncher
+
     Write-Step 'Verificando launcher opcional de desinstalação'
     Install-OptionalUninstaller
 
     Write-Step 'Criando atalhos do NexoFlow na Área de Trabalho'
+    $nightExe = if ($nightLauncherAvailable) { Join-Path $InstallDir 'NexoFlow Noturno.exe' } else { Join-Path $InstallDir 'comandos\executar_noturno.bat' }
+    $nightIcon = Join-Path $InstallDir 'assets\NexoFlow_Noturno.ico'
     $appExe = Join-Path $InstallDir 'NexoFlow Analytics.exe'
     $updateExe = Join-Path $InstallDir 'NexoFlow Weni.exe'
     $recompraExe = Join-Path $InstallDir 'NexoFlow Recompra.exe'
@@ -1107,6 +1673,8 @@ try {
     $desktop = [Environment]::GetFolderPath('CommonDesktopDirectory')
     $userDesktop = [Environment]::GetFolderPath('Desktop')
     foreach ($old in @(
+        (Join-Path $desktop 'NexoFlow Noturno.lnk'),
+        (Join-Path $userDesktop 'NexoFlow Noturno.lnk'),
         (Join-Path $desktop 'NexoFlow.lnk'),
         (Join-Path $userDesktop 'NexoFlow.lnk'),
         (Join-Path $userDesktop 'NexoFlow Analytics.lnk'),
@@ -1133,26 +1701,29 @@ try {
     }
     $startMenu = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\NexoFlow'
     if (Test-Path -LiteralPath $startMenu) { Remove-Item -LiteralPath $startMenu -Recurse -Force -ErrorAction SilentlyContinue }
+    Create-Shortcut -ShortcutPath (Join-Path $desktop 'NexoFlow Noturno.lnk') -TargetPath $nightExe -WorkingDirectory $InstallDir -Description 'Weni, Analytics e Recompra automáticos, sem confirmação humana' -IconPath $nightIcon
     Create-Shortcut -ShortcutPath (Join-Path $desktop 'NexoFlow Analytics.lnk') -TargetPath $appExe -WorkingDirectory $InstallDir -Description 'Valida o ambiente e executa uma sincronização incremental do NexoFlow' -IconPath $appIcon
     Create-Shortcut -ShortcutPath (Join-Path $desktop 'NexoFlow Weni.lnk') -TargetPath $updateExe -WorkingDirectory $InstallDir -Description 'Audita e atualiza contatos e campos da Weni' -IconPath $updateIcon
-    Create-Shortcut -ShortcutPath (Join-Path $desktop 'NexoFlow Recompra.lnk') -TargetPath $recompraExe -WorkingDirectory $InstallDir -Description 'Recompra FarmaLider D+25 com revisao antes de incluir na Weni' -IconPath $recompraIcon
+    Create-Shortcut -ShortcutPath (Join-Path $desktop 'NexoFlow Recompra.lnk') -TargetPath $recompraExe -WorkingDirectory $InstallDir -Description 'Recompra FarmaLíder D+25 e Pets Líder D+30 com revisão' -IconPath $recompraIcon
     Create-Shortcut -ShortcutPath (Join-Path $desktop 'NexoFlow Planilha.lnk') -TargetPath $planilhaExe -WorkingDirectory $InstallDir -Description 'Cargas por planilhas para Weni e Analytics, com revisão humana' -IconPath $planilhaIcon
     Create-Shortcut -ShortcutPath (Join-Path $desktop 'NexoFlow Terminal.lnk') -TargetPath $terminalExe -WorkingDirectory $InstallDir -Description 'Terminal NexoFlow com ambiente e proxy preparados para a sessao' -IconPath $terminalIcon
+    Create-Shortcut -ShortcutPath (Join-Path $startMenu 'NexoFlow Noturno.lnk') -TargetPath $nightExe -WorkingDirectory $InstallDir -Description 'Weni, Analytics e Recompra automáticos, sem confirmação humana' -IconPath $nightIcon
     Create-Shortcut -ShortcutPath (Join-Path $startMenu 'NexoFlow Analytics.lnk') -TargetPath $appExe -WorkingDirectory $InstallDir -Description 'Sincronização manual segura do NexoFlow' -IconPath $appIcon
     Create-Shortcut -ShortcutPath (Join-Path $startMenu 'NexoFlow Weni.lnk') -TargetPath $updateExe -WorkingDirectory $InstallDir -Description 'Atualização segura de contatos e campos da Weni' -IconPath $updateIcon
-    Create-Shortcut -ShortcutPath (Join-Path $startMenu 'NexoFlow Recompra.lnk') -TargetPath $recompraExe -WorkingDirectory $InstallDir -Description 'Recompra FarmaLider D+25 com revisao obrigatoria' -IconPath $recompraIcon
+    Create-Shortcut -ShortcutPath (Join-Path $startMenu 'NexoFlow Recompra.lnk') -TargetPath $recompraExe -WorkingDirectory $InstallDir -Description 'Recompra FarmaLíder D+25 e Pets Líder D+30 com revisão' -IconPath $recompraIcon
     Create-Shortcut -ShortcutPath (Join-Path $startMenu 'NexoFlow Planilha.lnk') -TargetPath $planilhaExe -WorkingDirectory $InstallDir -Description 'Cargas por planilhas para Weni e Analytics, com revisão humana' -IconPath $planilhaIcon
     Create-Shortcut -ShortcutPath (Join-Path $startMenu 'NexoFlow Terminal.lnk') -TargetPath $terminalExe -WorkingDirectory $InstallDir -Description 'Terminal NexoFlow com ambiente e proxy preparados para a sessao' -IconPath $terminalIcon
+    New-Item -ItemType Directory -Force -Path (Join-Path $InstallDir 'logs/PET'),(Join-Path $InstallDir 'importacoes/PET') | Out-Null
     Create-Shortcut -ShortcutPath (Join-Path $startMenu 'Desinstalar NexoFlow.lnk') -TargetPath $uninstallCmd -WorkingDirectory $InstallDir -Description 'Desinstala o NexoFlow' -IconPath (Join-Path $InstallDir 'assets\uninstaller.ico')
     $documentation = Join-Path $InstallDir 'docs/Documentacao NexoFlow.html'
     if (Test-Path -LiteralPath $documentation -PathType Leaf) {
         Create-Shortcut -ShortcutPath (Join-Path $startMenu 'Documentacao NexoFlow.lnk') -TargetPath $documentation -WorkingDirectory $InstallDir -Description 'Abre a documentação operacional do NexoFlow' -IconPath $appIcon
     }
-    Write-Host '[OK] Atalhos "NexoFlow Analytics", "NexoFlow Weni", "NexoFlow Terminal" e "NexoFlow Planilha" criados na Área de Trabalho.' -ForegroundColor Green
+    Write-Host '[OK] Atalhos "NexoFlow Analytics", "NexoFlow Weni", "NexoFlow Recompra", "NexoFlow Terminal", "NexoFlow Planilha" e "NexoFlow Noturno" criados na Área de Trabalho.' -ForegroundColor Green
 
     Write-Step 'Atualizando cache de ícones do Windows'
     $uninstallExe = Join-Path $InstallDir 'NexoFlow Uninstall.exe'
-    Refresh-NexoFlowIconCache -Executables @($appExe, $updateExe, $recompraExe, $terminalExe, $planilhaExe, $uninstallExe)
+    Refresh-NexoFlowIconCache -Executables @($appExe, $updateExe, $recompraExe, $terminalExe, $planilhaExe, $uninstallExe, $nightExe)
     Write-Host '[OK] Explorer notificado para reler os ícones internos dos executáveis do NexoFlow.' -ForegroundColor Green
 
     Write-Step 'Registrando NexoFlow no Windows'
@@ -1171,12 +1742,21 @@ try {
     Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
 
     $hasSecrets = Test-Path -LiteralPath (Join-Path $InstallDir 'secrets_config.py') -PathType Leaf
-    $hasGoogle = Test-Path -LiteralPath (Join-Path $InstallDir 'credentials\google_credentials.json') -PathType Leaf
     Write-Host "`n[OK] $AppName instalado com sucesso." -ForegroundColor Green
-    if ($hasSecrets -and $hasGoogle) {
-        Show-Info "NexoFlow foi instalado/atualizado com sucesso.`n`nOs atalhos NexoFlow Analytics, NexoFlow Weni, NexoFlow Terminal e NexoFlow Planilha foram criados na Área de Trabalho.`n`nNexoFlow Weni executa check-up, teste de conexões, dry-run/auditoria obrigatória e somente depois permite aplicar as alterações."
+    Write-Host "`n=== Resumo da instalação ===" -ForegroundColor Cyan
+    Write-Host "[OK] Programa instalado em: $InstallDir"
+    Write-Host "[INFO] Modo aplicado: $selectedMode. FARMA e PET usam a mesma instalação, com configurações separadas."
+    Write-Host '[INFO] Analytics e Noturno consultam Meta Ads usando o token e as contas autorizadas do segmento.'
+    Write-Host '[INFO] A publicação PostgreSQL usa credentials\datastudio\<segmento>\<ambiente>\publicacao.json.'
+    Write-Host '[INFO] Preserve mantém configurações, credenciais, SQLite, journals e logs. O Setup não ativa PostgreSQL nem altera a VPS.'
+    Write-Host '[INFO] Painel oficial: NexoFlow Métricas na Central. Perfis legados devem ser configurados para PostgreSQL antes de executar.'
+    Write-Host '[INFO] Integridade local aprovada não confirma acesso às APIs nem ao armazenamento.'
+    Write-Host '[PRÓXIMO] Execute check-up.bat e testar_conexoes.bat no segmento desejado antes da carga.'
+    Write-Host "[INFO] Log desta instalação: $SetupLogPath"
+    if ($hasSecrets) {
+        Show-Info "NexoFlow foi instalado/atualizado com sucesso.`n`nOs atalhos NexoFlow Analytics, NexoFlow Weni, NexoFlow Recompra, NexoFlow Terminal, NexoFlow Planilha e NexoFlow Noturno foram criados na Área de Trabalho.`n`nNexoFlow Weni executa check-up, teste de conexões, dry-run/auditoria obrigatória e somente depois permite aplicar as alterações."
     } else {
-        Show-Info "NexoFlow foi instalado.`n`nOs atalhos NexoFlow Analytics, NexoFlow Weni, NexoFlow Terminal e NexoFlow Planilha foram criados na Área de Trabalho.`n`nAntes da primeira execução, configure:`n- secrets_config.py`n- credentials\google_credentials.json"
+        Show-Info "NexoFlow foi instalado.`n`nOs atalhos NexoFlow Analytics, NexoFlow Weni, NexoFlow Recompra, NexoFlow Terminal, NexoFlow Planilha e NexoFlow Noturno foram criados na Área de Trabalho.`n`nAntes da primeira execução, configure:`n- secrets_config.py`n- credentials\datastudio\<segmento>\<ambiente>\publicacao.json (PostgreSQL)"
     }
     try { Stop-Transcript | Out-Null } catch { }
     exit 0
@@ -1217,4 +1797,12 @@ catch {
     try { Stop-Transcript | Out-Null } catch { }
     exit 1
 }
-# NexoFlow 1.0
+finally {
+    if ($script:DownloadedPythonDirectory) {
+        Remove-Item -LiteralPath $script:DownloadedPythonDirectory -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Exit-NexoMaintenance
+    if ($null -eq $previousNetworkMode) { Remove-Item Env:NEXOFLOW_NETWORK_MODE -ErrorAction SilentlyContinue }
+    else { $env:NEXOFLOW_NETWORK_MODE = $previousNetworkMode }
+}
+# NexoFlow 1.5.65

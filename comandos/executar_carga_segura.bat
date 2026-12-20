@@ -1,9 +1,14 @@
 @echo off
 chcp 65001 >nul
 setlocal EnableExtensions
+if not defined NEXOFLOW_NETWORK_SESSION set "NEXOFLOW_NETWORK_SESSION=bat-%RANDOM%-%RANDOM%-%RANDOM%-%RANDOM%"
 for %%I in ("%~dp0..") do set "NEXOFLOW_HOME=%%~fI"
 set "PYTHONPATH=%NEXOFLOW_HOME%;%NEXOFLOW_HOME%\app;%PYTHONPATH%"
 set "PYTHONIOENCODING=utf-8"
+set "PROFILE_LOG=logs"
+set "IMPORT_DIR=importacoes"
+if /i "%NEXOFLOW_PERFIL%"=="PET" set "PROFILE_LOG=logs\PET"
+if /i "%NEXOFLOW_PERFIL%"=="PET" set "IMPORT_DIR=importacoes\PET"
 cd /d "%NEXOFLOW_HOME%\"
 title NexoFlow - Sincronização Manual
 
@@ -55,9 +60,9 @@ exit /b 0
 :parcial
 echo.
 echo ==========================================================
-echo [AVISO] Sincronização parcial: algumas consultas à FarmaLíder falharam.
-echo Os dados processados foram salvos; o marco incremental anterior foi
-echo mantido para nova tentativa. Consulte logs\nexoflow.log.
+echo [AVISO] Analytics executado com pendências. Confira a etapa no resumo.
+echo Os dados e lotes confirmados foram preservados. Confira os checkpoints
+echo e a etapa pendente no resumo em %PROFILE_LOG%\nexoflow.log.
 echo Código de saída: %RC%
 echo ==========================================================
 echo.

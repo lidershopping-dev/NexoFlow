@@ -11,6 +11,15 @@ STORAGE_SHEET = "NexoFlow_Arquivos"
 STORAGE_HEADERS = ["papel", "planilha_id"]
 
 
+def storage_role(title: str) -> str:
+    """Papel único das tabelas lógicas, inclusive o histórico paginado."""
+    if title.startswith("BI_"):
+        return "dashboard"
+    if title in {SHEET_HISTORICO, "Historico_Pedidos", "Historico_Itens"}:
+        return "historico"
+    return "operacao"
+
+
 @dataclass(frozen=True)
 class SheetsStorage:
     dashboard: str
@@ -62,8 +71,36 @@ class SheetsStorage:
         return layout
 
     def destination(self, title: str) -> str:
-        if title == SHEET_HISTORICO:
-            return self.history
-        if title.startswith("BI_"):
-            return self.dashboard
-        return self.operations
+        return {
+            "dashboard": self.dashboard,
+            "operacao": self.operations,
+            "historico": self.history,
+        }[storage_role(title)]
+
+
+def configured_storage(hub_id: str) -> SheetsStorage | None:
+    """IDs explícitos são alternativa ao mapa remoto, nunca destinos inferidos."""
+    from project_paths import load_private_settings
+    from runtime_profile import validate_sheet_destinations
+
+    settings = load_private_settings()
+    operations = str(
+        getattr(settings, "GOOGLE_OPERATIONS_SPREADSHEET_ID", "") or ""
+    ).strip()
+    history = str(getattr(settings, "GOOGLE_HISTORY_SPREADSHEET_ID", "") or "").strip()
+    if not operations and not history:
+        return None
+    if not operations or not history:
+        raise ValueError(
+            "Preencha os IDs de Operação e Histórico juntos, ou use o mapa NexoFlow_Arquivos."
+        )
+    configured_hub = str(
+        getattr(settings, "GOOGLE_SPREADSHEET_ID", hub_id) or ""
+    ).strip()
+    if configured_hub != hub_id:
+        raise ValueError("O Dashboard informado diverge do perfil selecionado.")
+    layout = SheetsStorage.from_values(
+        SheetsStorage(hub_id, operations, history).values(), hub_id
+    )
+    validate_sheet_destinations(layout.dashboard, layout.operations, layout.history)
+    return layout

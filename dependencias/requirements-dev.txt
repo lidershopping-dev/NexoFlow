@@ -1,0 +1,6 @@
+# Verificações locais e de CI; não são dependências do programa instalado.
+ruff==0.17.0
+pyright==1.1.414
+pip-audit==2.10.1
+# Mesmo requisito da construção local e do ensaio de instalação.
+setuptools>=77

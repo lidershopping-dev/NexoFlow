@@ -32,12 +32,22 @@ class ReleaseSecretScanTests(unittest.TestCase):
             "[extend]\nuseDefault = true\n", encoding="utf-8"
         )
 
+        self.version = "1.5.64"
+        self.write_version()
+
+    def write_version(self):
+        (self.repo / "VERSION").write_text(self.version + "\n", encoding="utf-8")
+        self.package_names = (
+            f"NexoFlow-Setup-{self.version}.zip", f"NexoFlow-{self.version}.zip"
+        )
+        self.checksum_name = f"SHA256SUMS-{self.version}.txt"
+
     def write_hashes(self):
         hashes = [
             f"{hashlib.sha256((self.assets / name).read_bytes()).hexdigest()}  {name}"
-            for name in scan.PACKAGE_NAMES
+            for name in self.package_names
         ]
-        (self.assets / scan.CHECKSUM_NAME).write_text(
+        (self.assets / self.checksum_name).write_text(
             "\n".join(hashes) + "\n", encoding="utf-8"
         )
 
@@ -52,7 +62,7 @@ class ReleaseSecretScanTests(unittest.TestCase):
         )
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
-            for name, package_entries in zip(scan.PACKAGE_NAMES, entries, strict=False):
+            for name, package_entries in zip(self.package_names, entries, strict=False):
                 with zipfile.ZipFile(
                     self.assets / name, "w", compression=zipfile.ZIP_STORED
                 ) as archive:
@@ -152,12 +162,12 @@ class ReleaseSecretScanTests(unittest.TestCase):
                     if path.is_file()
                 ),
                 [
-                    "NexoFlow-1.0/NexoFlow/pasta/README.txt",
-                    "NexoFlow-Setup-1.0/NexoFlow Setup/payload/README.txt",
+                    "NexoFlow-1.5.64/NexoFlow/pasta/README.txt",
+                    "NexoFlow-Setup-1.5.64/NexoFlow Setup/payload/README.txt",
                 ],
             )
             self.assertEqual(
-                (extracted / "NexoFlow-1.0/NexoFlow/pasta/README.txt").read_text(
+                (extracted / "NexoFlow-1.5.64/NexoFlow/pasta/README.txt").read_text(
                     encoding="utf-8"
                 ),
                 "portátil",
@@ -168,15 +178,26 @@ class ReleaseSecretScanTests(unittest.TestCase):
         runner.assert_called_once()
         self.assertFalse(locations[0].exists())
 
+    def test_only_packages_matching_the_repository_version_are_scanned(self):
+        self.write_packages()
+        self.version = "1.5.65"
+        self.write_version()
+        self.assert_rejected_before_scan(message="Arquivo externo de hashes")
+
+        self.write_packages()
+        result, _, runner = self.invoke()
+        self.assertEqual(result, 0)
+        runner.assert_called_once()
+
     def test_external_hash_mismatch_is_rejected_before_scanner(self):
         self.write_packages()
-        with (self.assets / scan.PACKAGE_NAMES[0]).open("ab") as package:
+        with (self.assets / self.package_names[0]).open("ab") as package:
             package.write(b"modificado depois do hash")
         self.assert_rejected_before_scan(message="Hash SHA-256 divergente")
 
     def test_external_hashes_must_cover_both_packages_exactly_once(self):
         self.write_packages()
-        checksum = self.assets / scan.CHECKSUM_NAME
+        checksum = self.assets / self.checksum_name
         valid_lines = checksum.read_text(encoding="utf-8").splitlines()
         for invalid in (
             "",
@@ -190,12 +211,12 @@ class ReleaseSecretScanTests(unittest.TestCase):
 
     def test_missing_package_is_rejected_before_scanner(self):
         self.write_packages()
-        (self.assets / scan.PACKAGE_NAMES[1]).unlink()
+        (self.assets / self.package_names[1]).unlink()
         self.assert_rejected_before_scan()
 
     def test_corrupt_zip_with_matching_hash_is_rejected_before_scanner(self):
         self.write_packages()
-        (self.assets / scan.PACKAGE_NAMES[0]).write_bytes(b"arquivo sem formato ZIP")
+        (self.assets / self.package_names[0]).write_bytes(b"arquivo sem formato ZIP")
         self.write_hashes()
         self.assert_rejected_before_scan(message="ZIP corrompido")
 
@@ -203,7 +224,7 @@ class ReleaseSecretScanTests(unittest.TestCase):
         self.write_packages(
             setup_entries=[("NexoFlow Setup/README.txt", "conteudo-original")]
         )
-        package = self.assets / scan.PACKAGE_NAMES[0]
+        package = self.assets / self.package_names[0]
         package.write_bytes(
             package.read_bytes().replace(b"conteudo-original", b"conteudo-alterado")
         )
@@ -236,7 +257,7 @@ class ReleaseSecretScanTests(unittest.TestCase):
 
     def test_null_in_zip_filename_is_rejected_before_scanner(self):
         self.write_packages(project_entries=[("NexoFlow/aX.txt", "seguro")])
-        package = self.assets / scan.PACKAGE_NAMES[1]
+        package = self.assets / self.package_names[1]
         package.write_bytes(
             package.read_bytes().replace(b"NexoFlow/aX.txt", b"NexoFlow/a\x00.txt")
         )

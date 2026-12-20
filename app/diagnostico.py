@@ -10,11 +10,9 @@ from config import (
     FARMALIDER_MAX_ADAPTIVE_DELAY_SECONDS,
     FARMALIDER_MAX_WORKERS,
     FARMALIDER_REQUEST_DELAY_SECONDS,
-    GOOGLE_CREDENTIALS_FILE,
     WENI_CONTACTS_API_URL,
 )
 from farmalider_client import FarmaliderClient, FarmaliderError
-from google_sheets import GoogleSheetsStore
 from network_diagnostics import classify_network_failure
 from project_paths import load_private_settings
 from weni_client import WeniClient, WeniError
@@ -54,7 +52,6 @@ def main() -> int:
     )
 
     weni_token = str(getattr(secrets, "WENI_API_TOKEN", "")).strip()
-    spreadsheet_id = str(getattr(secrets, "GOOGLE_SPREADSHEET_ID", "")).strip()
     farm_token = str(getattr(secrets, "FARMALIDER_API_TOKEN", "")).strip()
     farm_enabled = bool(getattr(secrets, "FARMALIDER_API_ENABLED", True))
     farm_hml = bool(getattr(secrets, "FARMALIDER_USE_HML", False))
@@ -65,16 +62,13 @@ def main() -> int:
         fail("Token da Weni ainda não foi preenchido")
         errors += 1
 
-    if GOOGLE_CREDENTIALS_FILE.exists():
-        ok(f"Credencial Google encontrada: {GOOGLE_CREDENTIALS_FILE}")
-    else:
-        fail("Arquivo credentials/google_credentials.json não encontrado")
-        errors += 1
+    from ds_backend.client import enabled as postgres_enabled
 
-    if spreadsheet_id and spreadsheet_id != "COLE_O_ID_DA_PLANILHA_GOOGLE_AQUI":
-        ok("ID da planilha Google preenchido")
+    postgres = postgres_enabled(secrets)
+    if postgres:
+        ok("Armazenamento configurado: PostgreSQL da VPS.")
     else:
-        fail("ID da planilha Google ainda não foi preenchido")
+        fail("Google Sheets desativado. Configure o PostgreSQL da VPS para este perfil.")
         errors += 1
 
     if farm_enabled:
@@ -96,7 +90,7 @@ def main() -> int:
             )
         else:
             warn(
-                "Token da FarmaLíder não preenchido. Weni/Google funcionarão, "
+                "Token da FarmaLíder não preenchido. As rotinas Weni poderão operar, "
                 "mas sem validação de CPF/pedido."
             )
     else:
@@ -148,12 +142,24 @@ def main() -> int:
         finally:
             farm.close()
 
-    print("\nTestando Google Sheets...")
+    print("\nTestando armazenamento...")
     try:
-        GoogleSheetsStore(spreadsheet_id, validate_structure=True)
-        ok("Conexão com Google Sheets funcionando e estrutura completa validada")
+        if postgres:
+            from ds_backend.client import Client
+
+            client = Client.from_settings(secrets)
+            try:
+                info = client.info
+                ok(
+                    "Contrato PostgreSQL da VPS confirmado; segmento="
+                    + info["segment"]
+                    + "; versão="
+                    + str(info["version"])
+                )
+            finally:
+                client.close()
     except Exception as exc:
-        fail(f"Falha no Google Sheets: {safe_failure(exc)}")
+        fail(f"Falha no armazenamento: {safe_failure(exc)}")
         errors += 1
 
     print()

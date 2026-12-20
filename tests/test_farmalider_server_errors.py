@@ -272,7 +272,10 @@ class FarmaliderServerErrorTests(unittest.TestCase):
             {"contact_uuid": "contact-two", "cpf": "16899535009"},
         ]
         lookup_status: dict[str, str] = {}
-        with patch("main.logging.warning") as warnings:
+        with (
+            patch("main.logging.info") as batch_logs,
+            patch("main.logging.warning") as warnings,
+        ):
             stats = validate_contacts(
                 rows,
                 farm_client=farm,
@@ -294,7 +297,9 @@ class FarmaliderServerErrorTests(unittest.TestCase):
         text = _logged_messages(warnings)
         for private in (CPF, "16899535009", "contact-one", "contact-two"):
             self.assertNotIn(private, text)
-        self.assertIn("contato_ref=", text)
+        self.assertNotIn("falha para", text)
+        self.assertIn("resultado do lote", _logged_messages(batch_logs))
+        self.assertIn("ERRO_API", _logged_messages(batch_logs))
 
         # A second partial run must not erase the previously confirmed ID.
         repeated = {"contact_uuid": "contact-one", "cpf": CPF}
@@ -391,7 +396,7 @@ class FarmaliderServerErrorTests(unittest.TestCase):
         api.get_cliente_by_cpf.assert_not_called()
         api.get_pedido.assert_not_called()
 
-    def test_batch_aborts_before_finishing_500_failing_contacts(self) -> None:
+    def test_individual_errors_do_not_abort_remaining_contacts(self) -> None:
         farm = Mock()
         calls = 0
 
@@ -402,32 +407,40 @@ class FarmaliderServerErrorTests(unittest.TestCase):
             raise FarmaliderError("HTTP 500")
 
         farm.get_cliente_by_cpf.side_effect = fail
+        farm.metrics_snapshot.return_value = {
+            "total_requests": 200,
+            "retries": 0,
+            "rate_limits": 0,
+            "server_errors": 200,
+            "max_response_ms": 1,
+            "effective_delay_ms": 0,
+        }
         rows = [
-            {"contact_uuid": f"contact-{index}", "cpf": f"{index:011d}"}
+            {"contact_uuid": f"contact-{index}", "cpf": f"{index + 1000:011d}"}
             for index in range(200)
         ]
         with (
             patch("main.is_valid_cpf", return_value=True),
             patch("main.FARMALIDER_BATCH_SIZE", 200),
             patch("main.FARMALIDER_MAX_WORKERS", 1),
-            patch("main.FARMALIDER_BATCH_ERROR_ABORT_MIN_ERRORS", 2),
-            patch("main.FARMALIDER_BATCH_ERROR_ABORT_RATE", 0.5),
+            patch("main.FARMALIDER_BATCH_ERROR_WARN_MIN_ERRORS", 2),
+            patch("main.FARMALIDER_BATCH_ERROR_WARN_RATE", 0.5),
             patch("main.logging.warning"),
         ):
-            with self.assertRaises(FarmaliderError):
-                validate_contacts(
-                    rows,
-                    farm_client=farm,
-                    farm_settings=FarmaliderSettings(True, "synthetic", False),
-                    sync_time=NEW_TIME,
-                )
-        self.assertEqual(calls, 100)
+            stats = validate_contacts(
+                rows,
+                farm_client=farm,
+                farm_settings=FarmaliderSettings(True, "synthetic", False),
+                sync_time=NEW_TIME,
+            )
+        self.assertEqual(calls, 200)
+        self.assertEqual(stats.api_errors, 200)
 
     def test_fast_500s_do_not_bias_the_completed_chunk_error_rate(self) -> None:
         farm = Mock()
 
         def query(cpf: str):
-            if int(cpf) < 30:
+            if int(cpf) < 1030:
                 raise FarmaliderError("HTTP 500")
             time.sleep(0.002)
             return None  # A 404 is a successful HTTP consultation.
@@ -446,14 +459,14 @@ class FarmaliderServerErrorTests(unittest.TestCase):
             "effective_delay_ms": 10.0,
         }
         rows = [
-            {"contact_uuid": f"contact-{index}", "cpf": f"{index:011d}"}
+            {"contact_uuid": f"contact-{index}", "cpf": f"{index + 1000:011d}"}
             for index in range(100)
         ]
         with (
             patch("main.is_valid_cpf", return_value=True),
             patch("main.FARMALIDER_MAX_WORKERS", 4),
-            patch("main.FARMALIDER_BATCH_ERROR_ABORT_MIN_ERRORS", 20),
-            patch("main.FARMALIDER_BATCH_ERROR_ABORT_RATE", 0.5),
+            patch("main.FARMALIDER_BATCH_ERROR_WARN_MIN_ERRORS", 20),
+            patch("main.FARMALIDER_BATCH_ERROR_WARN_RATE", 0.5),
             patch("main.logging.warning"),
         ):
             stats = validate_contacts(

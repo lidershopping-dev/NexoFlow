@@ -11,10 +11,14 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
+import reservas_farma
 from ad_attribution import (
+    AD_CLEARABLE_FIELDS,
     GOOGLE_ADS_ORIGIN,
     GOOGLE_ADS_WRITE_FIELDS,
+    META_ADS_ORIGIN,
     extract_google_ads_attribution,
+    extract_meta_ads_attribution,
 )
 from analytics import (
     cpf_query_priority,
@@ -27,6 +31,8 @@ from analytics import (
 )
 from config import (
     FARMALIDER_BATCH_SIZE,
+    WENI_PROGRESS_BATCH_SIZE,
+    WENI_PROGRESS_INTERVAL_SECONDS,
     WENI_UPDATE_AUDIT_FILE,
     WENI_UPDATE_CONTEXT_LOOKBACK_HOURS,
     WENI_UPDATE_INITIAL_LOOKBACK_DAYS,
@@ -39,6 +45,7 @@ from contact_enrichment import (
     FieldEvidence,
     infer_contact_fields,
     message_created_on,
+    message_direction,
     message_id,
 )
 from farmalider_client import (
@@ -47,9 +54,17 @@ from farmalider_client import (
     FarmaliderError,
     FarmaliderUnavailableError,
 )
+from farmalider_customers import (
+    DIRECTORY_SOURCE,
+    enrichment,
+    prepare_customers,
+    selected_customer,
+)
 from farmalider_integration import resolve_contact_order, weni_identity_guard
 from geography import GEOGRAPHY_FIELDS, geography_changes
+from meta_events import meta_event_state, read_meta_events
 from pedido_utils import (
+    business_datetime_text,
     business_order_datetime,
     effective_order_status_code,
     farmalider_order_status_name,
@@ -62,7 +77,7 @@ from pedido_utils import (
     serialize_weni_order_list,
     weni_order_datetime_text,
 )
-from product_scope import is_animal_product
+from product_scope import is_out_of_scope_product as is_animal_product
 from project_paths import load_private_settings
 from purchase_checks import (
     PENDING_PURCHASE_FIELD,
@@ -72,6 +87,7 @@ from purchase_checks import (
     merge_purchase_checks,
     normalize_purchase_checks,
 )
+from runtime_profile import last_purchase_field, recompra_group, segment
 from task_progress import TaskProgress
 from urn_utils import (
     CHANNEL_FIELD_MAP,
@@ -80,6 +96,8 @@ from urn_utils import (
     urn_channel,
 )
 from weni_client import WeniClient, WeniError
+
+LAST_PURCHASE_FIELD = last_purchase_field()
 
 secrets = load_private_settings()
 
@@ -92,6 +110,8 @@ ALLOWED_WRITE_FIELDS = {
     "contact_urn_facebook",
     "contact_canal_principal",
     "cpf",
+    "genero",
+    "cep",
     "idade",
     "maior_de_18_anos",
     "opt_in_lgpd",
@@ -103,7 +123,8 @@ ALLOWED_WRITE_FIELDS = {
     "pedido_valor_produtos",
     "pedido_valor",
     "pedido_forma_pagamento",
-    "ultima_compra",
+    LAST_PURCHASE_FIELD,
+    "ultimo_pedido",
     *GOOGLE_ADS_WRITE_FIELDS,
 }
 
@@ -124,7 +145,8 @@ PURCHASE_FIELDS = {
     "pedido_valor_produtos",
     "pedido_valor",
     "pedido_forma_pagamento",
-    "ultima_compra",
+    LAST_PURCHASE_FIELD,
+    "ultimo_pedido",
 }
 
 REQUIRED_ORDER_FIELDS = {
@@ -207,8 +229,11 @@ class UpdateStats:
     field_changes: int = 0
     group_actions: int = 0
     contacts_updated: int = 0
+    contacts_created: int = 0
+    creation_pending: dict[str, int] = field(default_factory=dict)
     contacts_failed: int = 0
     contacts_conflicted: int = 0
+    contatos_reservados: int = 0
     contacts_already_satisfied: int = 0
     purchase_confirmed: int = 0
     purchase_skipped: int = 0
@@ -221,6 +246,10 @@ class UpdateStats:
     invalid_cpf_orders_found: int = 0
     invalid_cpf_orders_validated: int = 0
     invalid_cpf_outcomes: dict[str, int] = field(default_factory=dict)
+    order_resolution_counts: dict[str, int] = field(default_factory=dict)
+    order_diagnostics: list[dict[str, str]] = field(default_factory=list)
+    pending_retry_uuids: list[str] = field(default_factory=list)
+    meta_events_report: dict[str, Any] = field(default_factory=dict)
 
 
 def _record_invalid_cpf_result(stats: UpdateStats, plan: ContactUpdatePlan) -> None:
@@ -295,8 +324,27 @@ class _InvalidCpfBatch:
         self.stats = UpdateStats()
 
 
+def _pending_order_retry_uuids(stats: UpdateStats) -> list[str]:
+    return sorted(
+        {
+            item["contact_uuid"]
+            for item in stats.order_diagnostics
+            if item.get("contact_uuid")
+            and str(item.get("reason", "")).startswith("ERRO_")
+        }
+    )
+
+
 def _record_validated_order(stats: UpdateStats, plan: ContactUpdatePlan) -> None:
     """Count validated orders and incomplete queries, including unchanged contacts."""
+    outcome = plan.order_resolution_status or "SEM_PEDIDO_VALIDADO"
+    stats.order_resolution_counts[outcome] = (
+        stats.order_resolution_counts.get(outcome, 0) + 1
+    )
+    if outcome.startswith(("CPF_IDENTIDADE_", "ERRO_")):
+        stats.order_diagnostics.append(
+            {"contact_uuid": plan.contact_uuid, "reason": outcome}
+        )
     if (
         plan.order_resolution_status.startswith("ERRO_")
         or plan.order_resolution_status == "API_DESABILITADA"
@@ -427,7 +475,16 @@ def _same_value(field_name: str, current: Any, proposed: Any) -> bool:
         proposed_num = _safe_number(proposed)
         if current_num is not None and proposed_num is not None:
             return Decimal(str(current_num)) == Decimal(str(proposed_num))
-    if field_name in {"pedido_data", "ultima_compra"}:
+    if field_name in {"primeiro_anuncio_data", "ultimo_anuncio_data"}:
+        current_dt = _parse_datetime(current)
+        proposed_dt = _parse_datetime(proposed)
+        if current_dt is not None and proposed_dt is not None:
+            return current_dt.replace(microsecond=0) == proposed_dt.replace(
+                microsecond=0
+            )
+    if field_name in GOOGLE_ADS_WRITE_FIELDS:
+        return str(current or "").strip() == str(proposed or "").strip()
+    if field_name in {"pedido_data", LAST_PURCHASE_FIELD}:
         current_dt = business_order_datetime(normalize_value(current))
         proposed_dt = business_order_datetime(normalize_value(proposed))
         if current_dt is not None and proposed_dt is not None:
@@ -522,13 +579,18 @@ def _sync_contact_channel_fields(
         plan.guards["__native_urns"] = list(resolved.native_urns)
 
 
-def _ad_event_values(prefix: str, attribution: Any) -> dict[str, str]:
-    """Mapeia uma evidência Google Ads para os campos genéricos de atribuição."""
-    occurred = _weni_datetime(attribution.occurred_at)
+def _ad_event_values(
+    prefix: str, attribution: Any, *, include_missing: bool = False
+) -> dict[str, str]:
+    """Mapeia uma evidência estruturada para os campos genéricos de atribuição."""
+    occurred_at = _parse_datetime(attribution.occurred_at)
+    occurred = iso_utc(occurred_at) if occurred_at is not None else ""
     ad_id = attribution.ad_id or attribution.click_id
-    title = attribution.title or attribution.campaign_type or GOOGLE_ADS_ORIGIN
+    title = attribution.title
+    if attribution.origin == GOOGLE_ADS_ORIGIN:
+        title = title or attribution.campaign_type or attribution.origin
     values = {
-        f"{prefix}_anuncio_origem": GOOGLE_ADS_ORIGIN,
+        f"{prefix}_anuncio_origem": attribution.origin,
         f"{prefix}_anuncio_id": ad_id,
         f"{prefix}_anuncio_titulo": title,
         f"{prefix}_anuncio_url": attribution.url,
@@ -537,7 +599,11 @@ def _ad_event_values(prefix: str, attribution: Any) -> dict[str, str]:
         f"{prefix}_anuncio_tipo_campanha": attribution.campaign_type,
         f"{prefix}_anuncio_canal_destino": attribution.destination_channel,
     }
-    return {key: value for key, value in values.items() if str(value or "").strip()}
+    return {
+        key: value
+        for key, value in values.items()
+        if include_missing or str(value or "").strip()
+    }
 
 
 def _set_ad_field(
@@ -561,7 +627,40 @@ def _set_ad_field(
         created_on=attribution.occurred_at,
         reason=attribution.reason,
     )
+    if not value and str(current_fields.get(field_name) or "").strip():
+        # Um anúncio novo não pode herdar gclid, URL ou objetivo do anterior.
+        # Somente este caminho, com evidência do novo evento, autoriza limpar.
+        plan.previous[field_name] = current_fields[field_name]
+        plan.fields[field_name] = ""
+        plan.evidence[field_name] = _build_evidence_payload(evidence)
     _set_field_if_changed(plan, current_fields, field_name, value, evidence=evidence)
+    if field_name in plan.fields:
+        plan.evidence[field_name].update(
+            {
+                "ad_origin": attribution.origin,
+                "ad_id": attribution.ad_id or attribution.click_id,
+                "value": value,
+            }
+        )
+
+
+def _has_ad_event_evidence(plan: ContactUpdatePlan, field_name: str) -> bool:
+    evidence = plan.evidence.get(field_name, {})
+    origin = evidence.get("ad_origin")
+    return bool(
+        field_name in GOOGLE_ADS_WRITE_FIELDS
+        and origin in {GOOGLE_ADS_ORIGIN, META_ADS_ORIGIN}
+        and evidence.get("ad_id")
+        and evidence.get("message_id")
+        and _parse_datetime(evidence.get("created_on"))
+        and evidence.get("value") == plan.fields.get(field_name)
+        and (
+            "referral.source_type=ad e source_id presentes"
+            in evidence.get("reason", "")
+            if origin == META_ADS_ORIGIN
+            else "evidência explícita de Google Ads" in evidence.get("reason", "")
+        )
+    )
 
 
 def _same_ad_event(
@@ -570,7 +669,12 @@ def _same_ad_event(
     origin = (
         str(current_fields.get(f"{prefix}_anuncio_origem") or "").strip().casefold()
     )
-    if origin not in {"google ads", "googleads", "google adwords", "adwords"}:
+    accepted_origins = (
+        {"google ads", "googleads", "google adwords", "adwords"}
+        if attribution.origin == GOOGLE_ADS_ORIGIN
+        else {attribution.origin.casefold()}
+    )
+    if origin not in accepted_origins:
         return False
     current_click = str(current_fields.get(f"{prefix}_anuncio_clique_id") or "").strip()
     current_id = str(current_fields.get(f"{prefix}_anuncio_id") or "").strip()
@@ -578,7 +682,10 @@ def _same_ad_event(
         return current_click == attribution.click_id
     candidate_id = attribution.ad_id or attribution.click_id
     if current_id and candidate_id:
-        return current_id == candidate_id
+        if current_id != candidate_id:
+            return False
+        if attribution.origin != META_ADS_ORIGIN:
+            return True
     current_date = _parse_datetime(current_fields.get(f"{prefix}_anuncio_data"))
     candidate_date = _parse_datetime(attribution.occurred_at)
     return (
@@ -588,16 +695,54 @@ def _same_ad_event(
     )
 
 
-def _sync_google_ads_attribution(
+def _matched_meta_event(current_fields, prefix, detected):
+    """Só corrige um registro existente quando há vínculo com evento oficial.
+
+    Ausência no período consultado não comprova que um anúncio antigo é errado.
+    ID do clique é a âncora principal; ID do anúncio sozinho não distingue cliques.
+    """
+    click = str(current_fields.get(f"{prefix}_anuncio_clique_id") or "").strip()
+    ad = str(current_fields.get(f"{prefix}_anuncio_id") or "").strip()
+    date = _parse_datetime(current_fields.get(f"{prefix}_anuncio_data"))
+    candidates = []
+    for occurred, event in detected:
+        if event.origin != META_ADS_ORIGIN:
+            continue
+        by_click = bool(click and event.click_id == click)
+        by_ad_date = bool(
+            ad
+            and ad == event.ad_id
+            and date is not None
+            and date.replace(microsecond=0) == occurred.replace(microsecond=0)
+        )
+        if by_click or by_ad_date:
+            candidates.append(event)
+    identities = {(e.ad_id, e.click_id, e.occurred_at) for e in candidates}
+    return candidates[0] if len(identities) == 1 else None
+
+
+def _partial_meta_record(current_fields, prefix, event):
+    return (
+        event.origin == META_ADS_ORIGIN
+        and current_fields.get(f"{prefix}_anuncio_origem") == META_ADS_ORIGIN
+        and not current_fields.get(f"{prefix}_anuncio_clique_id")
+        and _parse_datetime(current_fields.get(f"{prefix}_anuncio_data")) is None
+        and str(current_fields.get(f"{prefix}_anuncio_id") or "").strip()
+        in {"", event.ad_id}
+    )
+
+
+def _sync_ads_attribution(
     plan: ContactUpdatePlan,
     contact: dict[str, Any],
     current_fields: dict[str, Any],
     context_messages: list[dict[str, Any]],
     *,
     available_weni_fields: set[str] | None,
+    history_complete: bool = True,
 ) -> None:
     """
-    Sincroniza atribuição Google Ads somente quando a evidência chega à Weni.
+    Sincroniza Google e Meta apenas quando a evidência chega pela API da Weni.
 
     O canal de destino vem da URN da própria mensagem. Origem de anúncio nunca
     fabrica nem altera URNs de contato.
@@ -613,9 +758,22 @@ def _sync_google_ads_attribution(
     single_contact_channel = contact_channels[0] if len(contact_channels) == 1 else ""
 
     for message in context_messages:
-        attribution = extract_google_ads_attribution(message)
+        meta = extract_meta_ads_attribution(message)
+        google = extract_google_ads_attribution(message)
+        # Duas plataformas na mesma mensagem exigem resolução na fonte.
+        if meta is not None and google is not None:
+            continue
+        attribution = meta or google
         if attribution is None:
             continue
+        if meta is not None and available_weni_fields is not None:
+            core = {
+                f"{prefix}_anuncio_{key}"
+                for prefix in ("primeiro", "ultimo")
+                for key in ("origem", "id", "data")
+            }
+            if not core <= available_weni_fields:
+                continue
         if not attribution.destination_channel and single_contact_channel:
             attribution = replace(
                 attribution, destination_channel=single_contact_channel
@@ -628,11 +786,15 @@ def _sync_google_ads_attribution(
 
     if not detected:
         return
+    for name in GOOGLE_ADS_WRITE_FIELDS:
+        plan.guards[name] = current_fields.get(name)
+    plan.guards["__native_urns"] = sorted(native_contact_urns(contact))
     detected.sort(key=lambda item: (item[0], item[1].message_id))
     first = detected[0][1]
     last = detected[-1][1]
 
-    # Primeiro anúncio é imutável depois que existe evidência válida.
+    # Preserva o primeiro existente fora do histórico comprovado. Corrige
+    # divergências do Manager somente quando o evento correspondente é conhecido.
     first_markers = (
         "primeiro_anuncio_origem",
         "primeiro_anuncio_id",
@@ -640,7 +802,12 @@ def _sync_google_ads_attribution(
         "primeiro_anuncio_data",
     )
     has_first = any(str(current_fields.get(key) or "").strip() for key in first_markers)
-    if not has_first:
+    matched_first = _matched_meta_event(current_fields, "primeiro", detected)
+    if history_complete and (
+        not has_first
+        or matched_first is not None
+        or _partial_meta_record(current_fields, "primeiro", first)
+    ):
         for field_name, value in _ad_event_values("primeiro", first).items():
             _set_ad_field(
                 plan,
@@ -663,7 +830,7 @@ def _sync_google_ads_attribution(
                 only_if_blank=True,
             )
 
-    # Último anúncio só muda quando a evidência Google Ads é realmente mais nova.
+    # Último anúncio só muda quando a evidência é realmente mais nova.
     last_markers = (
         "ultimo_anuncio_origem",
         "ultimo_anuncio_id",
@@ -675,11 +842,26 @@ def _sync_google_ads_attribution(
     candidate_last_date = _parse_datetime(last.occurred_at)
 
     replace_last = not has_last
+    matched_last = _matched_meta_event(current_fields, "ultimo", detected)
     if has_last and current_last_date is not None and candidate_last_date is not None:
         replace_last = candidate_last_date > current_last_date
+    if matched_last is not None:
+        replace_last = True
+    if _partial_meta_record(current_fields, "ultimo", last):
+        replace_last = True
 
     if replace_last:
-        for field_name, value in _ad_event_values("ultimo", last).items():
+        same_ad = str(
+            current_fields.get("ultimo_anuncio_origem") or ""
+        ).strip() == last.origin and str(
+            current_fields.get("ultimo_anuncio_id") or ""
+        ).strip() == (last.ad_id or last.click_id)
+        same_verified_event = (
+            matched_last is not None and matched_last.click_id == last.click_id
+        )
+        for field_name, value in _ad_event_values(
+            "ultimo", last, include_missing=not (same_ad or same_verified_event)
+        ).items():
             _set_ad_field(
                 plan,
                 current_fields,
@@ -733,6 +915,11 @@ def _message_sort_key(message: dict[str, Any]) -> tuple[datetime, str]:
 
 
 def _load_state(path: Path = WENI_UPDATE_STATE_FILE) -> dict[str, Any]:
+    from ds_backend.states import load as remote_load
+
+    remote, payload = remote_load(path, {}, name="weni_update")
+    if remote:
+        return payload
     if not path.exists():
         return {}
     try:
@@ -774,6 +961,9 @@ def _save_state(payload: dict[str, Any], path: Path = WENI_UPDATE_STATE_FILE) ->
             pending.pop(uid)
     if pending or "pending_purchase_checks" in payload:
         payload["pending_purchase_checks"] = pending
+    from ds_backend.states import save as remote_save
+
+    remote_save(path, payload)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_name = tempfile.mkstemp(
         prefix="weni-update-", suffix=".json", dir=path.parent
@@ -876,6 +1066,16 @@ def _set_field_if_changed(
 ) -> None:
     if value is None or str(value).strip() == "":
         return
+    if segment() == "PET" and field_name == "maior_de_18_anos":
+        return
+    if (
+        segment() == "PET"
+        and field_name == "opt_in_lgpd"
+        and value in {"ativo", "recusado"}
+    ):
+        value = "Sim" if value == "ativo" else "Não"
+        if evidence is not None:
+            evidence = replace(evidence, value=value)
     current = current_fields.get(field_name)
     if _same_value(field_name, current, value):
         return
@@ -910,6 +1110,120 @@ def _sync_contact_geography_fields(
             value,
             reason="grafia padronizada por referência de município, UF e bairro",
         )
+
+
+def _apply_customer_enrichment(plan, contact, farm, captured_at, available_fields):
+    captured = business_order_datetime(captured_at)
+    if captured is None:
+        return
+    original_fields = get_fields(contact)
+    effective = {**original_fields, **plan.fields}
+    customer = selected_customer(farm, {**contact, "fields": effective})
+    if customer is None:
+        return
+    additions = enrichment(effective, customer, captured.date())
+    additions = {
+        key: value
+        for key, value in additions.items()
+        if available_fields is None or key in available_fields
+    }
+    if not additions:
+        return
+    preserved = {
+        "cpf",
+        "nome",
+        "email",
+        "telefone",
+        "celular",
+        "whatsapp",
+        "contact_urn",
+        "contact_urn_whatsapp",
+        "contact_urn_instagram",
+        "contact_urn_facebook",
+        "idade",
+        "maior_de_18_anos",
+        "genero",
+        "cep",
+        *GEOGRAPHY_FIELDS,
+    }
+    if segment() == "PET":
+        preserved.discard("maior_de_18_anos")
+    source_contact = {
+        "uuid": contact["uuid"],
+        "name": contact.get("name"),
+        "urns": contact.get("urns") or [],
+        "fields": {key: original_fields.get(key) for key in preserved},
+    }
+    if weni_identity_guard(source_contact) != weni_identity_guard(contact):
+        return
+    plan.guards["__farmalider_cadastro"] = {
+        "source": DIRECTORY_SOURCE,
+        "captured_at": captured_at,
+        "customer": customer,
+        "contact": source_contact,
+    }
+    if not is_valid_cpf(normalize_cpf(effective.get("cpf"))):
+        plan.guards["__invalid_cpf_identity"] = weni_identity_guard(contact)
+        plan.guards["__native_urns"] = sorted(native_contact_urns(contact))
+    guarded_fields = {"cpf", "idade", "genero", "cep", *GEOGRAPHY_FIELDS}
+    if segment() != "PET":
+        guarded_fields.add("maior_de_18_anos")
+    for key in guarded_fields:
+        plan.guards.setdefault(key, original_fields.get(key))
+    for key, value in additions.items():
+        _set_field_if_changed(
+            plan,
+            original_fields,
+            key,
+            value,
+            reason="cadastro oficial FARMA: preenchimento de campo ausente",
+        )
+        plan.evidence[key]["source"] = DIRECTORY_SOURCE
+
+
+def _validated_customer_changes(plan):
+    from farmalider_integration import select_cliente_response, weni_customer_identity
+
+    proof = plan.guards.get("__farmalider_cadastro")
+    if not isinstance(proof, dict) or proof.get("source") != DIRECTORY_SOURCE:
+        return {}
+    contact = proof.get("contact")
+    customer = proof.get("customer")
+    captured = business_order_datetime(proof.get("captured_at"))
+    if (
+        not isinstance(contact, dict)
+        or not isinstance(customer, dict)
+        or captured is None
+    ):
+        return {}
+    if contact.get("uuid") != plan.contact_uuid:
+        return {}
+    original = get_fields(contact)
+    claimed = {
+        key
+        for key, evidence in plan.evidence.items()
+        if evidence.get("source") == DIRECTORY_SOURCE
+    }
+    if any(plan.previous.get(key) != original.get(key) for key in claimed):
+        return {}
+    effective = {
+        **original,
+        **{key: value for key, value in plan.fields.items() if key not in claimed},
+    }
+    if not is_valid_cpf(normalize_cpf(effective.get("cpf"))):
+        if weni_identity_guard(contact) != plan.guards.get(
+            "__invalid_cpf_identity"
+        ) or sorted(native_contact_urns(contact)) != plan.guards.get("__native_urns"):
+            return {}
+    status, _ = select_cliente_response(
+        normalize_cpf(effective.get("cpf")),
+        {"cliente": customer},
+        weni_identity=weni_customer_identity({**contact, "fields": effective}),
+    )
+    if status[0] not in {"CPF_CONFIRMADO", "CPF_INVALIDO_ENCONTRADO"}:
+        return {}
+    expected = enrichment(effective, customer, captured.date())
+    return {key: value for key, value in expected.items() if key in claimed}
 
 
 def _purchase_is_cancelled(order: dict[str, str]) -> bool:
@@ -951,9 +1265,12 @@ def _apply_purchase_candidate(
         )
     except (FarmaliderAuthError, FarmaliderUnavailableError):
         raise
-    except FarmaliderError:
-        plan.order_resolution_status = "ERRO_API"
-        logging.warning("Falha ao consultar ou confirmar pedido na FarmaLíder API.")
+    except FarmaliderError as exc:
+        from farmalider_client import FarmaliderLookupError
+
+        plan.order_resolution_status = (
+            exc.code if isinstance(exc, FarmaliderLookupError) else "ERRO_API"
+        )
         return False
 
     plan.order_resolution_status = (
@@ -974,11 +1291,7 @@ def _apply_purchase_candidate(
     if order is not None and str(order.get("status_confirmacao") or "").startswith(
         "CPF_IDENTIDADE_"
     ):
-        identity_level = (
-            logging.DEBUG
-            if cpf_query_priority(candidate["fields"].get("cpf")) == 1
-            else logging.WARNING
-        )
+        identity_level = logging.DEBUG
         if logging.getLogger().isEnabledFor(identity_level):
             reference = (
                 farm_client.weni_contact_diagnostic_ref(str(contact.get("uuid") or ""))
@@ -1067,6 +1380,8 @@ def _apply_purchase_candidate(
         "pedido_valor_produtos": serialize_weni_order_list(unit_values),
         "pedido_valor": order_value,
     }
+    if segment() == "FARMA":
+        order_fields_to_write["ultimo_pedido"] = pedido_id
     if payment_code:
         order_fields_to_write["pedido_forma_pagamento"] = payment_code
 
@@ -1078,17 +1393,22 @@ def _apply_purchase_candidate(
             continue
         _set_field_if_changed(plan, current_fields, field_name, value, reason=reason)
 
-    if plan.purchase_confirmed and (
-        available_weni_fields is None or "ultima_compra" in available_weni_fields
+    if (
+        segment() == "PET"
+        and plan.purchase_confirmed
+        and (
+            available_weni_fields is None
+            or LAST_PURCHASE_FIELD in available_weni_fields
+        )
     ):
         current_last_purchase = business_order_datetime(
-            normalize_value(current_fields.get("ultima_compra"))
+            normalize_value(current_fields.get(LAST_PURCHASE_FIELD))
         )
         if current_last_purchase is None or current_last_purchase <= proposed_dt:
             _set_field_if_changed(
                 plan,
                 current_fields,
-                "ultima_compra",
+                LAST_PURCHASE_FIELD,
                 proposed_dt.isoformat(),
                 reason="pedido não cancelado confirmado pela API FarmaLíder",
             )
@@ -1118,6 +1438,8 @@ def _build_contact_plan(
     opt_in_group_uuid: str = "",
     available_weni_fields: set[str] | None = None,
     pending_purchase_check: dict[str, str] | None = None,
+    ads_history_complete: bool = True,
+    preserve_distinct_orders: bool = False,
 ) -> ContactUpdatePlan:
     contact_uuid = str(contact.get("uuid") or "").strip()
     fields = get_fields(contact)
@@ -1144,12 +1466,13 @@ def _build_contact_plan(
             evidence=evidence,
         )
 
-    _sync_google_ads_attribution(
+    _sync_ads_attribution(
         plan,
         contact,
         fields,
         context_messages,
         available_weni_fields=available_weni_fields,
+        history_complete=ads_history_complete,
     )
 
     # O valor efetivo de opt_in_lgpd é a fonte de verdade para os grupos.
@@ -1173,6 +1496,13 @@ def _build_contact_plan(
     opt_in_target = opt_in_group_uuid or opt_in_group_name
     opt_out_target = opt_out_group_uuid or opt_out_group_name
 
+    desired_lgpd = (
+        {"sim": "ativo", "não": "recusado", "nao": "recusado"}.get(
+            desired_lgpd, desired_lgpd
+        )
+        if segment() == "PET"
+        else desired_lgpd
+    )
     if desired_lgpd == "ativo":
         if not is_opt_in:
             plan.group_actions.append(
@@ -1221,13 +1551,24 @@ def _build_contact_plan(
         # consentimento durante a revisão humana.
         plan.guards["opt_in_lgpd"] = fields.get("opt_in_lgpd")
 
-    _apply_purchase_candidate(
-        plan,
-        contact,
-        farm_client=farm_client,
-        captured_at=captured_at,
-        available_weni_fields=available_weni_fields,
+    _apply_customer_enrichment(
+        plan, contact, farm_client, captured_at, available_weni_fields
     )
+
+    if preserve_distinct_orders:
+        # O mesmo CPF pode conservar perfis com pedidos diferentes por regra
+        # explícita. O último pedido cadastral não pode substituir todos eles.
+        plan.order_resolution_status = "CPF_IDENTIDADE_AMBIGUA"
+        for key in PURCHASE_FIELDS:
+            plan.guards.setdefault(key, fields.get(key))
+    else:
+        _apply_purchase_candidate(
+            plan,
+            contact,
+            farm_client=farm_client,
+            captured_at=captured_at,
+            available_weni_fields=available_weni_fields,
+        )
     observed_check = infer_pending_purchase_check(
         context_messages, captured_at=captured_at
     )
@@ -1337,13 +1678,35 @@ def _build_contact_plan(
     return plan
 
 
+def _apply_creation(session, plan, stats):
+    try:
+        status, uuid = session.apply(plan)
+        stats.contacts_updated += int(status == "created")
+        stats.contacts_created += int(status == "created")
+        stats.contacts_already_satisfied += int(status == "already_exists")
+        event = _audit_plan_event(plan, mode="create", status=status)
+        event["created_contact_uuid"] = uuid
+        _append_audit(event)
+    except Exception as exc:
+        stats.contacts_failed += 1
+        reason = getattr(exc, "code", type(exc).__name__)
+        stats.creation_pending[reason] = stats.creation_pending.get(reason, 0) + 1
+        event = _audit_plan_event(plan, mode="create", status="pending", error=reason)
+        if isinstance(exc, WeniError):
+            event["detail"] = str(exc)
+            event["validation"] = exc.validation
+            event["http_status"] = exc.status_code
+            event["stage"] = getattr(exc, "stage", "revalidar_ou_criar")
+        _append_audit(event)
+
+
 def _execute_contact_plan(weni, plan):
     # Uma referência nova não pode deixar o evento antigo ativo enquanto os
     # campos são atualizados. A remoção já faz parte do plano revisado.
     removals = [
         a
         for a in plan.group_actions
-        if a.action == "remove" and a.group_name == "Recompra FarmaLíder"
+        if a.action == "remove" and a.group_name == recompra_group()
     ]
     for action in removals:
         weni.contact_group_action(
@@ -1388,26 +1751,56 @@ def audit_plans(
             errors.append(f"contact_uuid duplicado no plano: {plan.contact_uuid}")
         seen.add(plan.contact_uuid)
 
+        if (
+            plan.contact_uuid.startswith("novo-api:")
+            or "__new_api_customer" in plan.guards
+        ):
+            from customer_discovery import audit_creation
+
+            try:
+                audit_creation(plan)
+            except ValueError as exc:
+                errors.append(str(exc))
+
         unknown = sorted(set(plan.fields) - ALLOWED_WRITE_FIELDS)
         if unknown:
             errors.append(
                 f"{plan.contact_uuid}: campos não autorizados: {', '.join(unknown)}"
             )
 
+        customer_changes = _validated_customer_changes(plan)
+        for key in {"genero", "cep"} & set(plan.fields):
+            if customer_changes.get(key) != plan.fields[key]:
+                errors.append(
+                    f"{plan.contact_uuid}: cadastro FARMA sem fonte válida para {key}"
+                )
+        for key, evidence in plan.evidence.items():
+            if (
+                key in plan.fields
+                and evidence.get("source") == DIRECTORY_SOURCE
+                and customer_changes.get(key) != plan.fields[key]
+            ):
+                errors.append(
+                    f"{plan.contact_uuid}: preenchimento cadastral sem fonte válida para {key}"
+                )
         if GEOGRAPHY_FIELDS & set(plan.fields):
             required = GEOGRAPHY_FIELDS | {"cep"}
             expected = geography_changes(plan.guards)
             if not required.issubset(plan.guards) or any(
                 expected.get(key) != value
                 for key, value in plan.fields.items()
-                if key in GEOGRAPHY_FIELDS
+                if key in GEOGRAPHY_FIELDS and customer_changes.get(key) != value
             ):
                 errors.append(
                     f"{plan.contact_uuid}: padronização de endereço sem fonte válida"
                 )
 
         for field_name, value in plan.fields.items():
-            if value is None or str(value).strip() == "":
+            if (value is None or str(value).strip() == "") and not (
+                field_name in AD_CLEARABLE_FIELDS
+                and value == ""
+                and _has_ad_event_evidence(plan, field_name)
+            ):
                 errors.append(
                     f"{plan.contact_uuid}: tentativa de gravar vazio em {field_name}"
                 )
@@ -1425,14 +1818,21 @@ def audit_plans(
             age = _safe_number(plan.fields["idade"])
             if not isinstance(age, int) or not 1 <= age <= 120:
                 errors.append(f"{plan.contact_uuid}: idade fora da faixa segura")
-            expected = "sim" if isinstance(age, int) and age >= 18 else "não"
-            majority = (
-                str(plan.fields.get("maior_de_18_anos", expected)).strip().casefold()
-            )
-            if age is not None and majority != expected:
-                errors.append(f"{plan.contact_uuid}: idade e maioridade inconsistentes")
+            if segment() != "PET":
+                expected = "sim" if isinstance(age, int) and age >= 18 else "não"
+                majority = (
+                    str(plan.fields.get("maior_de_18_anos", expected))
+                    .strip()
+                    .casefold()
+                )
+                if age is not None and majority != expected:
+                    errors.append(
+                        f"{plan.contact_uuid}: idade e maioridade inconsistentes"
+                    )
 
         if "maior_de_18_anos" in plan.fields:
+            if segment() == "PET":
+                errors.append(f"{plan.contact_uuid}: maioridade não se aplica ao PET")
             if str(plan.fields["maior_de_18_anos"]).strip().casefold() not in {
                 "sim",
                 "não",
@@ -1445,6 +1845,7 @@ def audit_plans(
             if str(plan.fields["opt_in_lgpd"]).strip().casefold() not in {
                 "ativo",
                 "recusado",
+                *({"sim", "não"} if segment() == "PET" else set()),
             }:
                 errors.append(f"{plan.contact_uuid}: valor inválido em opt_in_lgpd")
 
@@ -1513,7 +1914,7 @@ def audit_plans(
                 errors.append(
                     f"{plan.contact_uuid}: pagamento Cancelado exige pedido_status=3"
                 )
-            if "ultima_compra" in plan.fields and (
+            if LAST_PURCHASE_FIELD in plan.fields and (
                 status not in {"-2", "-1", "0", "4", "1", "2"}
                 or payment.casefold() == "cancelado"
             ):
@@ -1552,23 +1953,28 @@ def audit_plans(
                     )
 
         for field_name in ("primeiro_anuncio_origem", "ultimo_anuncio_origem"):
-            if (
-                field_name in plan.fields
-                and str(plan.fields[field_name]).strip() != GOOGLE_ADS_ORIGIN
-            ):
+            if field_name in plan.fields and str(
+                plan.fields[field_name]
+            ).strip() not in {GOOGLE_ADS_ORIGIN, META_ADS_ORIGIN}:
                 errors.append(
-                    f"{plan.contact_uuid}: origem de anúncio não autorizada pelo detector Google Ads"
+                    f"{plan.contact_uuid}: origem de anúncio não autorizada pelo detector"
                 )
 
-        if set(plan.fields) & (PURCHASE_FIELDS - {"ultima_compra"}) and not (
+            if plan.fields.get(field_name) == META_ADS_ORIGIN:
+                if not _has_ad_event_evidence(plan, field_name):
+                    errors.append(
+                        f"{plan.contact_uuid}: atribuição Meta sem evidência estruturada"
+                    )
+
+        if set(plan.fields) & (PURCHASE_FIELDS - {LAST_PURCHASE_FIELD}) and not (
             plan.order_validated or plan.purchase_confirmed
         ):
             errors.append(f"{plan.contact_uuid}: campos de pedido sem validação")
-        if "ultima_compra" in plan.fields and not plan.purchase_confirmed:
+        if LAST_PURCHASE_FIELD in plan.fields and not plan.purchase_confirmed:
             errors.append(
                 f"{plan.contact_uuid}: ultima_compra sem compra não cancelada confirmada"
             )
-        for date_field in ("pedido_data", "ultima_compra"):
+        for date_field in ("pedido_data", LAST_PURCHASE_FIELD):
             if (
                 date_field in plan.fields
                 and business_order_datetime(plan.fields[date_field]) is None
@@ -1802,6 +2208,7 @@ def _review_summary(
         "group_actions": sum(len(plan.group_actions) for plan in plans),
         "purchase_confirmed": stats.purchase_confirmed,
         "orders_validated": stats.orders_validated,
+        "orders_api_failed": stats.orders_api_failed,
         "payment_unmapped_codes": dict(sorted(stats.payment_unmapped_codes.items())),
         "orders_cancelled_payment_zero": stats.orders_cancelled_payment_zero,
         "orders_pending_payment": stats.orders_pending_payment,
@@ -1809,6 +2216,7 @@ def _review_summary(
         "invalid_cpf_orders_found": stats.invalid_cpf_orders_found,
         "invalid_cpf_orders_validated": stats.invalid_cpf_orders_validated,
         "invalid_cpf_outcomes": dict(sorted(stats.invalid_cpf_outcomes.items())),
+        "order_resolution_counts": dict(sorted(stats.order_resolution_counts.items())),
         "field_counts": dict(sorted(field_counts.items())),
         "lgpd_contacts": lgpd_contacts,
         "cpf_contacts": cpf_contacts,
@@ -1816,6 +2224,7 @@ def _review_summary(
         "purchase_contacts": purchase_contacts,
         "channel_contacts": channel_contacts,
         "google_ads_contacts": google_ads_contacts,
+        "meta_events": stats.meta_events_report,
         "principal_channels": dict(sorted(principal_channels.items())),
         "opt_in_additions": opt_in_add,
         "opt_in_removals": opt_in_remove,
@@ -1847,11 +2256,14 @@ def write_review_snapshot(
     snapshot_cutoff = str(captured_at_utc or created_at).strip()
     payload = {
         "schema_version": REVIEW_SCHEMA_VERSION,
+        "segment": segment(),
         "created_at_utc": created_at,
         "captured_at_utc": snapshot_cutoff,
         "mode": "full" if full else "incremental",
         "plan_sha256": digest,
         "summary": summary,
+        "pending_retry_uuids": sorted(set(stats.pending_retry_uuids)),
+        "order_diagnostics": stats.order_diagnostics,
         "plans": [
             {
                 "display": {
@@ -1864,6 +2276,10 @@ def write_review_snapshot(
             for plan in sorted(plans, key=lambda item: item.contact_uuid)
         ],
     }
+    reservas = reservas_farma.carregar(segment())
+    reservas.registrar(payload)
+    if reservas.sha256:
+        summary["contatos_reservados"] = sum(reservas.protege(p.contact_uuid) for p in plans)
     if quarter is not None:
         payload["partition"] = {
             "kind": "full_25",
@@ -1883,9 +2299,10 @@ def write_review_snapshot(
         " NexoFlow - Revisão Humana do NexoFlow Weni",
         "==========================================================",
         "",
-        f"Gerado em UTC: {payload['created_at_utc']}",
-        f"Corte do snapshot em UTC: {payload['captured_at_utc']}",
+        f"Gerado em: {business_datetime_text(payload['created_at_utc'])}",
+        f"Corte do snapshot em: {business_datetime_text(payload['captured_at_utc'])}",
         f"Modo: {'CARGA COMPLETA' if full else 'INCREMENTAL'}",
+        *([f"Contatos com plano adiado por reserva: {summary['contatos_reservados']}"] if reservas.sha256 else []),
         *(
             [
                 f"Fragmento: PARTE {quarter}/4 (25%)",
@@ -1911,6 +2328,8 @@ def write_review_snapshot(
         f"Mensagens recebidas analisadas: {summary['messages_incoming']}",
         f"Contatos considerados: {summary['contacts_considered']}",
         f"Contatos com alterações: {summary['contacts_with_changes']}",
+        f"Novos contatos da API propostos: {sum('__new_api_customer' in p.guards for p in plans)}",
+        "Novos contatos não recebem consentimento nem inclusão automática em grupos.",
         f"Alterações de campos: {summary['field_changes']}",
         f"Ações de grupo: {summary['group_actions']}",
         f"Contatos com alteração de LGPD: {summary['lgpd_contacts']}",
@@ -1931,6 +2350,7 @@ def write_review_snapshot(
         f"Contatos com pedido pendente de pagamento: {summary['orders_pending_payment']}",
         "CPFs inválidos (contagens por contato; não são pedidos únicos nem gravações):",
         _invalid_cpf_summary(stats),
+        f"Resultados da consulta de pedidos por contato: {summary['order_resolution_counts']}",
         "",
         "ALTERAÇÕES POR CAMPO",
         "----------------------------------------------------------",
@@ -1940,6 +2360,19 @@ def write_review_snapshot(
             lines.append(f"{field_name}: {count}")
     else:
         lines.append("Nenhuma alteração de campo proposta.")
+
+    if stats.order_diagnostics:
+        lines.extend(
+            [
+                "",
+                "PENDÊNCIAS DE PEDIDOS POR CONTATO (somente diagnóstico)",
+                "----------------------------------------------------------",
+            ]
+        )
+        lines.extend(
+            f"UUID: {item['contact_uuid']} | motivo: {item['reason']}"
+            for item in stats.order_diagnostics
+        )
 
     lines.extend(
         [
@@ -2021,6 +2454,9 @@ def verify_review_snapshot(
     except (OSError, json.JSONDecodeError) as exc:
         raise PlanAuditError("Snapshot de revisão inválido ou corrompido.") from exc
 
+    if payload.get("segment", "FARMA") != segment():
+        raise PlanAuditError("Revisão de outro segmento; nenhuma gravação iniciada.")
+    reservas_farma.carregar(segment()).conferir_revisao(payload)
     if payload.get("schema_version") != REVIEW_SCHEMA_VERSION:
         raise PlanAuditError("Versão do snapshot de revisão incompatível.")
     expected_mode = "full" if full else "incremental"
@@ -2070,6 +2506,9 @@ def load_review_snapshot(
     except (OSError, json.JSONDecodeError) as exc:
         raise PlanAuditError("Snapshot de revisão inválido ou corrompido.") from exc
 
+    if payload.get("segment", "FARMA") != segment():
+        raise PlanAuditError("Revisão de outro segmento; nenhuma gravação iniciada.")
+    reservas_farma.carregar(segment()).conferir_revisao(payload)
     if payload.get("schema_version") != REVIEW_SCHEMA_VERSION:
         raise PlanAuditError(
             "Versão do snapshot de revisão incompatível. Execute novamente a carga completa para gerar um snapshot novo."
@@ -2201,7 +2640,7 @@ def _prepare_frozen_plan_for_apply(
     conflicts: list[str] = []
 
     if _recompra_products_need_unscheduling(plan):
-        campaign_name = "Recompra FarmaLíder"
+        campaign_name = recompra_group()
         reviewed_removals = {
             action.group
             for action in plan.group_actions
@@ -2238,6 +2677,8 @@ def _prepare_frozen_plan_for_apply(
         )
 
     for guard_name, expected in plan.guards.items():
+        if guard_name == "__farmalider_cadastro":
+            continue
         if guard_name in {
             "__pending_purchase_check",
             "__pending_purchase_check_resolved",
@@ -2264,7 +2705,12 @@ def _prepare_frozen_plan_for_apply(
         if guard_name in plan.fields:
             continue
         current = current_fields.get(guard_name)
-        if not _same_guard_value(current, expected):
+        same = (
+            _same_value(guard_name, current, expected)
+            if guard_name in GOOGLE_ADS_WRITE_FIELDS
+            else _same_guard_value(current, expected)
+        )
+        if not same:
             conflicts.append(
                 f"fonte {guard_name} mudou de {_display_value(expected)} para {_display_value(current)}"
             )
@@ -2516,9 +2962,25 @@ def check_update_connections() -> dict[str, Any]:
         return result
     finally:
         _close_audit_handles()
+        logging.info(
+            "Weni: diagnóstico HTTP da atualização: %s.", weni.metrics_snapshot()
+        )
         weni.close()
         if farm is not None:
             farm.close()
+
+
+def _read_retry_contact(client, uuid: str, stats: UpdateStats):
+    try:
+        return client.get_contact(uuid=uuid)
+    except Exception as exc:
+        stats.contacts_failed += 1
+        stats.pending_retry_uuids.append(uuid)
+        logging.warning(
+            "Weni: reconsulta de contato pendente (%s); demais contatos continuarão.",
+            type(exc).__name__,
+        )
+        return None
 
 
 def run_update(
@@ -2528,6 +2990,8 @@ def run_update(
     review_out: Path | None = None,
     require_review: Path | None = None,
     quarter: int | None = None,
+    deduplicated_uuids: set[str] | None = None,
+    dedup_contacts: list[dict[str, Any]] | None = None,
 ) -> UpdateStats:
     token = str(getattr(secrets, "WENI_API_TOKEN", "")).strip()
     if not token or token == "COLE_SEU_TOKEN_WENI_AQUI":
@@ -2538,11 +3002,14 @@ def run_update(
         if quarter not in {1, 2, 3, 4}:
             raise RuntimeError("A parte da carga 25% Weni deve ser 1, 2, 3 ou 4.")
 
-    frozen_full_apply = bool(apply and full and require_review is not None)
-    window = None if frozen_full_apply else resolve_window(full=full)
+    reservas = reservas_farma.carregar(segment())
+    frozen_apply = bool(apply and require_review is not None)
+    if reservas.sha256 and apply and not frozen_apply:
+        raise PlanAuditError("Com reservas FARMA a aplicação exige o snapshot da simulação.")
+    window = None if frozen_apply else resolve_window(full=full)
     stats = UpdateStats()
     weni = WeniClient(token)
-    farm = None if frozen_full_apply else _open_farmalider()
+    farm = None if frozen_apply else _open_farmalider()
     captured_at = "" if window is None else iso_utc(window.started_at)
 
     try:
@@ -2552,7 +3019,7 @@ def run_update(
         missing_google_ads = _missing_google_ads_fields(available_weni_fields)
         if missing_google_ads:
             logging.warning(
-                "Campos de atribuição Google Ads ausentes na Weni: %s. "
+                "Campos de atribuição Meta/Google Ads ausentes na Weni: %s. "
                 "A detecção continuará, mas esses metadados não serão gravados até os campos existirem.",
                 ", ".join(missing_google_ads),
             )
@@ -2586,11 +3053,11 @@ def run_update(
             if str(item).strip()
         }
 
-        if frozen_full_apply:
+        if frozen_apply:
             if require_review is None:
                 raise PlanAuditError("A aplicação exige um snapshot revisado.")
             plans, review_payload, digest = load_review_snapshot(
-                full=True,
+                full=full,
                 json_path=Path(require_review),
                 quarter=quarter,
             )
@@ -2600,18 +3067,25 @@ def run_update(
                 opt_in_group_available=opt_in_available,
             )
 
+            # A rotina de deduplicação já confirmou a exclusão e a limpeza
+            # destes UUIDs. Não classificá-los como conflito nem recriá-los.
+            plans = [
+                p for p in plans if p.contact_uuid not in (deduplicated_uuids or set())
+            ]
             summary = review_payload.get("summary")
             if not isinstance(summary, dict):
                 summary = {}
             stats.messages_incoming = int(summary.get("messages_incoming") or 0)
+            stats.meta_events_report = dict(summary.get("meta_events") or {})
             stats.contacts_considered = int(
                 summary.get("contacts_considered") or len(plans)
             )
             stats.plans_with_changes = len(plans)
             stats.field_changes = sum(len(plan.fields) for plan in plans)
             stats.group_actions = sum(len(plan.group_actions) for plan in plans)
-            stats.purchase_confirmed = sum(
-                1 for plan in plans if plan.purchase_confirmed
+            stats.purchase_confirmed = int(
+                summary.get("purchase_confirmed")
+                or sum(1 for plan in plans if plan.purchase_confirmed)
             )
             stats.orders_validated = int(
                 summary.get("orders_validated")
@@ -2621,6 +3095,9 @@ def run_update(
                 summary.get("orders_cancelled_payment_zero") or 0
             )
             stats.orders_api_failed = int(summary.get("orders_api_failed") or 0)
+            stats.order_diagnostics = list(
+                review_payload.get("order_diagnostics") or []
+            )
             stats.orders_pending_payment = int(
                 summary.get("orders_pending_payment") or 0
             )
@@ -2632,6 +3109,9 @@ def run_update(
                 summary.get("invalid_cpf_orders_validated") or 0
             )
             stats.invalid_cpf_outcomes = dict(summary.get("invalid_cpf_outcomes") or {})
+            stats.order_resolution_counts = dict(
+                summary.get("order_resolution_counts") or {}
+            )
             unmapped = summary.get("payment_unmapped_codes")
             if isinstance(unmapped, dict):
                 stats.payment_unmapped_codes = {
@@ -2657,22 +3137,65 @@ def run_update(
                 )
 
             logging.info(
-                "APPLY de carga completa usará o snapshot congelado; o histórico não será recalculado. "
-                "Novas mensagens/contatos ficam para a próxima incremental."
+                "APPLY de %s usará o snapshot congelado; o histórico não será recalculado. "
+                "Novas mensagens/contatos ficam para a próxima incremental.",
+                "carga completa" if full else "carga incremental",
             )
 
-            conflicted_uuids: list[str] = []
+            conflicted_uuids: list[str] = list(
+                review_payload.get("pending_retry_uuids") or []
+            )
+            stats.contacts_failed = len(conflicted_uuids)
+            reservas.conferir_revisao(review_payload)
+            adiados = {p.contact_uuid for p in plans if reservas.protege(p.contact_uuid)}
+            stats.contatos_reservados = len(adiados)
+            conflicted_uuids.extend(sorted(adiados))
+            for plan in plans:
+                if plan.contact_uuid in adiados:
+                    _append_audit(_audit_plan_event(plan, mode="apply-frozen", status="RESERVADO"))
+            plans = [p for p in plans if p.contact_uuid not in adiados]
+            from customer_discovery import CreationSession
+
+            if any("__new_api_customer" in p.guards for p in plans):
+                farm = _open_farmalider()
+            creation_session = (
+                CreationSession(weni, farm)
+                if any("__new_api_customer" in p.guards for p in plans)
+                else None
+            )
             with TaskProgress(
                 "Aplicação do snapshot",
                 len(plans),
+                batch_size=WENI_PROGRESS_BATCH_SIZE,
+                interval=WENI_PROGRESS_INTERVAL_SECONDS,
                 detail=lambda: (
                     f"aplicados={stats.contacts_updated}; conflitos={stats.contacts_conflicted}; já corretos={stats.contacts_already_satisfied}; falhas={stats.contacts_failed}"
                 ),
             ) as progress:
                 for index, plan in progress.track(enumerate(plans, start=1)):
+                    if "__new_api_customer" in plan.guards:
+                        _apply_creation(creation_session, plan, stats)
+                        continue
                     # Em atendimento 24h, relê somente este contato imediatamente
                     # antes da escrita. Mudanças em outros contatos não cancelam a carga.
-                    current_contact = weni.get_contact(uuid=plan.contact_uuid)
+                    try:
+                        current_contact = weni.get_contact(uuid=plan.contact_uuid)
+                    except Exception as exc:
+                        stats.contacts_failed += 1
+                        conflicted_uuids.append(plan.contact_uuid)
+                        _append_audit(
+                            _audit_plan_event(
+                                plan,
+                                mode="apply-frozen",
+                                status="failed",
+                                error=type(exc).__name__,
+                            )
+                        )
+                        logging.warning(
+                            "Weni: leitura de um contato pendente (%s); carga continuará.",
+                            type(exc).__name__,
+                        )
+                        continue
                     stats.contacts_modified += 1
                     if current_contact is None:
                         stats.contacts_conflicted += 1
@@ -2743,6 +3266,11 @@ def run_update(
                         continue
 
                     try:
+                        audit_plans(
+                            [prepared],
+                            opt_out_group_available=opt_out_available,
+                            opt_in_group_available=opt_in_available,
+                        )
                         _execute_contact_plan(weni, prepared)
                         _track_open_order(
                             open_order_uuids,
@@ -2770,19 +3298,25 @@ def run_update(
                                 error=exc.__class__.__name__,
                             )
                         )
-                        raise RuntimeError(
-                            "Falha durante a gravação do snapshot congelado na Weni. "
-                            "O checkpoint não foi avançado."
-                        ) from exc
+                        conflicted_uuids.append(prepared.contact_uuid)
+                        logging.warning(
+                            "Weni: contato pendente após falha de gravação (%s); próxima incremental fará nova conferência.",
+                            type(exc).__name__,
+                        )
+                        continue
 
             if quarter is None:
                 state_payload = {
                     "last_success_utc": captured_at,
-                    "last_mode": "full-frozen-snapshot",
+                    "last_mode": (
+                        "full-frozen-snapshot"
+                        if full
+                        else "incremental-frozen-snapshot"
+                    ),
                     "review_sha256": digest,
                     "contacts_updated": stats.contacts_updated,
                     "contacts_conflicted": stats.contacts_conflicted,
-                    "pending_conflict_uuids": conflicted_uuids,
+                    "pending_conflict_uuids": sorted(set(conflicted_uuids)),
                     "open_order_uuids": sorted(open_order_uuids),
                     "contacts_already_satisfied": stats.contacts_already_satisfied,
                     "field_changes": stats.field_changes,
@@ -2826,7 +3360,28 @@ def run_update(
                     "sim" if component_complete else "não",
                     "sim" if campaign_complete else "não",
                 )
+            order_pending = set(_pending_order_retry_uuids(stats))
+            if quarter is not None:
+                reviewed = {plan.contact_uuid for plan in plans} | {
+                    item["contact_uuid"] for item in stats.order_diagnostics
+                }
+                order_pending.update(
+                    set(state.get("pending_order_retry_uuids") or []) - reviewed
+                )
+            state_payload["pending_order_retry_uuids"] = sorted(order_pending)
             state_payload.update(_purchase_check_state_payload(plans, conflicted_uuids))
+            state_payload.update(
+                meta_event_state(
+                    stats.meta_events_report,
+                    state,
+                    plans,
+                    conflicted_uuids,
+                    quarter=quarter,
+                )
+            )
+            if reservas.sha256:
+                state_payload["reservas_farma_sha256"] = reservas.sha256
+                state_payload["contatos_reservados"] = stats.contatos_reservados
             _save_state(state_payload)
             logging.info(
                 "Snapshot congelado concluído: aplicados=%s | conflitos ignorados=%s | já satisfeitos=%s. "
@@ -2877,6 +3432,16 @@ def run_update(
             # also queried again; message discovery still uses its checkpoint.
             modified_contacts = weni.list_contacts(after=None)
 
+        if dedup_contacts is not None:
+            dedup_contacts.extend(
+                all_contacts if quarter is not None else modified_contacts
+            )
+        from contact_dedup_guard import distinct_order_contacts
+
+        distinct_orders = distinct_order_contacts(
+            all_contacts if quarter is not None else modified_contacts
+        )
+
         incoming_all = weni.list_messages(
             after=window.after,
             before=window.started_at,
@@ -2913,6 +3478,27 @@ def run_update(
             )
 
         stats.contacts_modified = len(modified_contacts)
+        meta_events = read_meta_events(
+            weni,
+            all_contacts if quarter is not None else modified_contacts,
+            incoming_all,
+            before=window.started_at,
+            state=state,
+            full=window.full,
+            initial_days=WENI_UPDATE_INITIAL_LOOKBACK_DAYS,
+            overlap_minutes=WENI_UPDATE_OVERLAP_MINUTES,
+        )
+        stats.meta_events_report = meta_events.report
+        meta_core = {
+            f"{prefix}_anuncio_{key}"
+            for prefix in ("primeiro", "ultimo")
+            for key in ("origem", "id", "data")
+        }
+        if meta_events.report["linked"] and not meta_core <= available_weni_fields:
+            stats.meta_events_report["pending_from"] = stats.meta_events_report["after"]
+            logging.warning(
+                "Weni: campos centrais de anúncio ausentes; eventos Meta serão reconsultados após a configuração."
+            )
         contacts_by_uuid = {
             str(contact.get("uuid") or "").strip(): contact
             for contact in modified_contacts
@@ -2922,7 +3508,14 @@ def run_update(
         # Conflitos isolados de uma carga completa congelada entram
         # explicitamente na próxima incremental, mesmo se a Weni não refletir
         # a mudança no modified_on do contato (por exemplo, só associação a grupo).
-        pending_conflicts = state.get("pending_conflict_uuids") or []
+        pending_conflicts = list(state.get("pending_conflict_uuids") or []) + list(
+            state.get("pending_order_retry_uuids") or []
+        )
+        pending_conflict_set = (
+            {str(uid).strip() for uid in pending_conflicts if str(uid).strip()}
+            if isinstance(pending_conflicts, list)
+            else set()
+        )
         if isinstance(pending_conflicts, list) and pending_conflicts:
             unique_pending = sorted(
                 {str(item).strip() for item in pending_conflicts if str(item).strip()}
@@ -2936,7 +3529,7 @@ def run_update(
                     continue
                 if pending_uuid in contacts_by_uuid:
                     continue
-                pending_contact = weni.get_contact(uuid=pending_uuid)
+                pending_contact = _read_retry_contact(weni, pending_uuid, stats)
                 if pending_contact is not None:
                     contacts_by_uuid[pending_uuid] = pending_contact
 
@@ -2980,7 +3573,7 @@ def run_update(
                     continue
                 if open_uuid in contacts_by_uuid:
                     continue
-                open_contact = weni.get_contact(uuid=open_uuid)
+                open_contact = _read_retry_contact(weni, open_uuid, stats)
                 if open_contact is None:
                     open_order_uuids.discard(open_uuid)
                     continue
@@ -2998,68 +3591,119 @@ def run_update(
 
         prepared_contacts = []
         with TaskProgress(
-            "Preparação da fila Weni", len(all_contact_uuids)
+            "Preparação da fila Weni",
+            len(all_contact_uuids),
+            batch_size=WENI_PROGRESS_BATCH_SIZE,
+            interval=WENI_PROGRESS_INTERVAL_SECONDS,
         ) as progress:
             for _preparation_index, contact_uuid in progress.track(
                 enumerate(sorted(all_contact_uuids), start=1)
             ):
-                contact = contacts_by_uuid.get(contact_uuid)
-                if contact is None:
-                    contact = weni.get_contact(uuid=contact_uuid)
-                if contact is None:
-                    logging.warning(
-                        "Contato %s não foi localizado; ignorando.", contact_uuid
-                    )
+                if contact_uuid in stats.pending_retry_uuids:
                     continue
+                try:
+                    contact = contacts_by_uuid.get(contact_uuid)
+                    if contact is None:
+                        contact = weni.get_contact(uuid=contact_uuid)
+                    if contact is None:
+                        logging.warning(
+                            "Contato %s não foi localizado; ignorando.", contact_uuid
+                        )
+                        continue
 
-                candidate_messages = incoming_by_contact.get(contact_uuid, [])
-                candidate_ids = {
-                    message_id(item) for item in candidate_messages if message_id(item)
-                }
-                if window.full:
-                    context = full_context_by_contact.get(
-                        contact_uuid, candidate_messages
-                    )
-                else:
-                    context = _build_context_for_contact(
-                        weni,
-                        contact_uuid=contact_uuid,
-                        candidate_messages=candidate_messages,
-                        started_at=window.started_at,
-                        full=False,
-                    )
-                    if not context:
-                        context = candidate_messages
+                    candidate_messages = incoming_by_contact.get(contact_uuid, [])
+                    candidate_ids = {
+                        message_id(item)
+                        for item in candidate_messages
+                        if message_id(item)
+                    }
+                    if not window.full and contact_uuid in pending_conflict_set:
+                        context = weni.list_messages(
+                            contact=contact_uuid, before=window.started_at
+                        )
+                        candidate_ids = {
+                            message_id(item)
+                            for item in context
+                            if message_id(item) and message_direction(item) == "in"
+                        }
+                    elif window.full:
+                        context = full_context_by_contact.get(
+                            contact_uuid, candidate_messages
+                        )
+                    else:
+                        context = _build_context_for_contact(
+                            weni,
+                            contact_uuid=contact_uuid,
+                            candidate_messages=candidate_messages,
+                            started_at=window.started_at,
+                            full=False,
+                        )
+                        if not context:
+                            context = candidate_messages
 
-                # Determine priority from the effective CPF, including a valid CPF
-                # inferred from messages. Preparation performs no FarmaLíder GET.
-                evidences = infer_contact_fields(
-                    context,
-                    candidate_message_ids=candidate_ids,
-                    current_lgpd=get_fields(contact).get("opt_in_lgpd"),
-                )
-                effective_cpf = (
-                    evidences["cpf"].value
-                    if "cpf" in evidences
-                    else get_fields(contact).get("cpf")
-                )
-                prepared_contacts.append(
-                    (
-                        cpf_query_priority(effective_cpf),
-                        contact_uuid,
-                        contact,
+                    context = [*context, *meta_events.by_contact.get(contact_uuid, [])]
+
+                    # Determine priority from the effective CPF, including a valid CPF
+                    # inferred from messages. Preparation performs no FarmaLíder GET.
+                    evidences = infer_contact_fields(
                         context,
-                        candidate_ids,
+                        candidate_message_ids=candidate_ids,
+                        current_lgpd=get_fields(contact).get("opt_in_lgpd"),
                     )
-                )
+                    effective_cpf = (
+                        evidences["cpf"].value
+                        if "cpf" in evidences
+                        else get_fields(contact).get("cpf")
+                    )
+                    prepared_contacts.append(
+                        (
+                            cpf_query_priority(effective_cpf),
+                            contact_uuid,
+                            contact,
+                            context,
+                            candidate_ids,
+                        )
+                    )
+                except Exception as exc:
+                    stats.contacts_failed += 1
+                    stats.pending_retry_uuids.append(contact_uuid)
+                    logging.warning(
+                        "Weni: preparação de um contato pendente (%s); demais contatos serão processados.",
+                        type(exc).__name__,
+                    )
+
+        prepare_customers(farm, None)
+        from customer_discovery import build_new_customer_plans
+
+        creation_plans, creation_pending = build_new_customer_plans(
+            farm,
+            all_contacts if quarter is not None else modified_contacts,
+            captured_at=captured_at,
+            available_fields=available_weni_fields,
+            quarter=quarter,
+        )
+        plans.extend(creation_plans)
+        for creation_plan in creation_plans:
+            stats.contacts_considered += 1
+            _record_validated_order(stats, creation_plan)
+            stats.purchase_confirmed += int(creation_plan.purchase_confirmed)
+        logging.info(
+            "API → Weni: novos cadastros propostos=%s; pendências=%s.",
+            len(creation_plans),
+            creation_pending,
+        )
 
         previous_phase = None
-        invalid_batch = _InvalidCpfBatch()
+        invalid_batch = _InvalidCpfBatch(size=WENI_PROGRESS_BATCH_SIZE)
         with TaskProgress(
             "Preparação Weni",
             len(prepared_contacts),
+            batch_size=WENI_PROGRESS_BATCH_SIZE,
+            interval=WENI_PROGRESS_INTERVAL_SECONDS,
             detail=lambda: (
-                f"pedidos validados={stats.orders_validated}; alterações propostas={stats.plans_with_changes}; nenhuma gravação na Weni"
+                f"pedidos validados={stats.orders_validated}; alterações propostas={stats.plans_with_changes}; "
+                f"identidade bloqueada={sum(stats.order_resolution_counts.get(key, 0) for key in ('CPF_IDENTIDADE_AMBIGUA', 'CPF_IDENTIDADE_DIVERGENTE', 'CPF_IDENTIDADE_INSUFICIENTE'))}; "
+                f"falhas API={stats.orders_api_failed}; nenhuma gravação na Weni"
             ),
         ) as progress:
             for _index, (
@@ -3095,10 +3739,23 @@ def run_update(
                         opt_in_group_name=WENI_UPDATE_OPT_IN_GROUP,
                         opt_in_group_uuid=opt_in_uuid,
                         available_weni_fields=available_weni_fields,
+                        preserve_distinct_orders=contact_uuid in distinct_orders,
                         pending_purchase_check=pending_purchase_checks.get(
                             contact_uuid
                         ),
+                        ads_history_complete=not (
+                            stats.meta_events_report.get("failed_batches")
+                            or stats.meta_events_report.get("invalid")
+                        ),
                     )
+                except Exception as exc:
+                    stats.contacts_failed += 1
+                    stats.pending_retry_uuids.append(contact_uuid)
+                    logging.warning(
+                        "Weni: preparação de um contato pendente (%s); nova tentativa na próxima incremental.",
+                        type(exc).__name__,
+                    )
+                    continue
                 except BaseException:
                     invalid_batch.flush(interrupted=True)
                     raise
@@ -3126,6 +3783,10 @@ def run_update(
                 stats.plans_with_changes = len(plans)
 
         invalid_batch.flush()
+        logging.info(
+            "Weni: resultados da consulta de pedidos por contato: %s.",
+            dict(sorted(stats.order_resolution_counts.items())),
+        )
         if stats.invalid_cpf_checked:
             logging.info(
                 "Weni CPFs inválidos | total da preparação | %s. "
@@ -3213,6 +3874,8 @@ def run_update(
             with TaskProgress(
                 "Gravação da auditoria JSONL (dry-run)",
                 len(plans),
+                batch_size=WENI_PROGRESS_BATCH_SIZE,
+                interval=WENI_PROGRESS_INTERVAL_SECONDS,
                 unit="registros",
                 byte_count=lambda: _AUDIT_BYTES_WRITTEN,
             ) as progress:
@@ -3221,19 +3884,35 @@ def run_update(
             logging.info("DRY-RUN concluído. Nenhum contato foi alterado na Weni.")
             return stats
 
-        conflicted_uuids: list[str] = []
+        conflicted_uuids: list[str] = list(stats.pending_retry_uuids)
+        from customer_discovery import CreationSession
+
+        creation_session = (
+            CreationSession(weni, farm)
+            if any("__new_api_customer" in p.guards for p in plans)
+            else None
+        )
         with TaskProgress(
             "Aplicação Weni",
             len(plans),
+            batch_size=WENI_PROGRESS_BATCH_SIZE,
+            interval=WENI_PROGRESS_INTERVAL_SECONDS,
             detail=lambda: (
                 f"aplicados={stats.contacts_updated}; conflitos={stats.contacts_conflicted}; já corretos={stats.contacts_already_satisfied}; falhas={stats.contacts_failed}"
             ),
         ) as progress:
             for plan in progress.track(plans):
+                if "__new_api_customer" in plan.guards:
+                    _apply_creation(creation_session, plan, stats)
+                    continue
                 try:
-                    if plan.order_validated or any(
-                        action.group_name == "Recompra FarmaLíder"
-                        for action in plan.group_actions
+                    if (
+                        plan.order_validated
+                        or (set(plan.fields) & GOOGLE_ADS_WRITE_FIELDS)
+                        or any(
+                            action.group_name == recompra_group()
+                            for action in plan.group_actions
+                        )
                     ):
                         current_contact = weni.get_contact(uuid=plan.contact_uuid)
                         prepared = None
@@ -3286,11 +3965,12 @@ def run_update(
                             error=exc.__class__.__name__,
                         )
                     )
-                    # Não avança checkpoint. A próxima execução reprocessará a janela
-                    # e corrigirá com segurança o que já tiver sido gravado.
-                    raise RuntimeError(
-                        "Falha durante a gravação na Weni. O checkpoint não foi avançado."
-                    ) from exc
+                    conflicted_uuids.append(plan.contact_uuid)
+                    logging.warning(
+                        "Weni: contato pendente após falha de gravação (%s); carga continuará e a próxima incremental fará nova conferência.",
+                        type(exc).__name__,
+                    )
+                    continue
 
         _save_state(
             {
@@ -3298,11 +3978,19 @@ def run_update(
                 "last_mode": "full" if full else "incremental",
                 "contacts_updated": stats.contacts_updated,
                 "contacts_conflicted": stats.contacts_conflicted,
-                "pending_conflict_uuids": conflicted_uuids,
+                "pending_conflict_uuids": sorted(set(conflicted_uuids)),
                 "open_order_uuids": sorted(open_order_uuids),
                 "field_changes": stats.field_changes,
                 "group_actions": stats.group_actions,
+                "pending_order_retry_uuids": _pending_order_retry_uuids(stats),
                 **_purchase_check_state_payload(plans, conflicted_uuids),
+                **meta_event_state(
+                    stats.meta_events_report,
+                    state,
+                    plans,
+                    conflicted_uuids,
+                    quarter=quarter,
+                ),
             }
         )
         return stats
@@ -3313,4 +4001,4 @@ def run_update(
             farm.close()
 
 
-# NexoFlow 1.0
+# NexoFlow 1.5.13

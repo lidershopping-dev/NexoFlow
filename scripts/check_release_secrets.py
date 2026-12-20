@@ -19,8 +19,6 @@ import zipfile
 from contextlib import ExitStack
 from pathlib import Path, PurePosixPath
 
-PACKAGE_NAMES = ("NexoFlow-Setup-1.0.zip", "NexoFlow-1.0.zip")
-CHECKSUM_NAME = "SHA256SUMS-1.0.txt"
 MAX_PACKAGE_BYTES = 2 * 1024 * 1024 * 1024
 MAX_PACKAGE_ENTRIES = 100_000
 WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL"} | {
@@ -32,9 +30,20 @@ class ScanError(Exception):
     """Mensagem controlada, sem dados recebidos do scanner ou dos pacotes."""
 
 
-def verify_package_hashes(assets_dir: Path) -> tuple[Path, ...]:
+def release_version(repo: Path) -> str:
+    try:
+        version = (repo / "VERSION").read_text(encoding="utf-8-sig").strip()
+    except (OSError, UnicodeError) as exc:
+        raise ScanError("Arquivo VERSION ausente ou inválido.") from exc
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise ScanError("Arquivo VERSION ausente ou inválido.")
+    return version
+
+
+def verify_package_hashes(assets_dir: Path, version: str) -> tuple[Path, ...]:
     """Exige hashes externos exatos dos dois arquivos distribuídos."""
-    checksum_file = assets_dir / CHECKSUM_NAME
+    package_names = (f"NexoFlow-Setup-{version}.zip", f"NexoFlow-{version}.zip")
+    checksum_file = assets_dir / f"SHA256SUMS-{version}.txt"
     try:
         lines = checksum_file.read_text(encoding="utf-8-sig").splitlines()
     except (OSError, UnicodeError) as exc:
@@ -44,16 +53,16 @@ def verify_package_hashes(assets_dir: Path) -> tuple[Path, ...]:
         if not line.strip():
             continue
         match = re.fullmatch(r"([0-9a-fA-F]{64})[ \t]+\*?(.+)", line)
-        if not match or match[2] not in PACKAGE_NAMES or match[2] in expected:
+        if not match or match[2] not in package_names or match[2] in expected:
             raise ScanError(
                 "Arquivo externo de hashes inválido para os dois pacotes oficiais."
             )
         expected[match[2]] = match[1].lower()
-    if set(expected) != set(PACKAGE_NAMES):
+    if set(expected) != set(package_names):
         raise ScanError(
             "O arquivo externo de hashes deve identificar os dois pacotes oficiais."
         )
-    packages = tuple(assets_dir / name for name in PACKAGE_NAMES)
+    packages = tuple(assets_dir / name for name in package_names)
     for package in packages:
         if package.is_symlink() or not package.is_file():
             raise ScanError("Pacote oficial ausente ou não regular.")
@@ -138,9 +147,9 @@ def validated_members(
     return entries
 
 
-def extract_packages(assets_dir: Path, destination: Path) -> None:
+def extract_packages(assets_dir: Path, destination: Path, version: str) -> None:
     """Confere todos os hashes e caminhos antes de extrair em local isolado."""
-    packages = verify_package_hashes(assets_dir)
+    packages = verify_package_hashes(assets_dir, version)
     try:
         with ExitStack() as stack:
             archives = [
@@ -235,7 +244,7 @@ def is_within(path: Path, directory: Path) -> bool:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="NexoFlow 1.0 — verificação de segredos antes da publicação."
+        description="NexoFlow — verificação de segredos antes da publicação."
     )
     parser.add_argument(
         "--scanner",
@@ -247,7 +256,7 @@ def main(argv: list[str] | None = None) -> int:
         "--repo", required=True, type=Path, help="Raiz com .gitleaks.toml."
     )
     parser.add_argument(
-        "--assets-dir", type=Path, help="Diretório dos dois ZIPs e SHA256SUMS-1.0.txt."
+        "--assets-dir", type=Path, help="Diretório dos ZIPs e hashes da versão em VERSION."
     )
     parser.add_argument(
         "--report-dir",
@@ -293,7 +302,7 @@ def main(argv: list[str] | None = None) -> int:
                         tempfile.TemporaryDirectory(prefix="nexoflow-packages-")
                     )
                 )
-                extract_packages(assets, extraction_dir)
+                extract_packages(assets, extraction_dir, release_version(repo))
                 target = extraction_dir
             else:
                 target = repo

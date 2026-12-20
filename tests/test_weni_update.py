@@ -181,7 +181,7 @@ class WeniUpdateTests(unittest.TestCase):
             {"key": "pedido_quantidade_itens"},
             {"key": "pedido_valor_produtos"},
             {"key": "pedido_valor"},
-            {"key": "ultima_compra"},
+            {"key": "ultimo_pedido"},
         ]
         client.list_groups.return_value = [
             {"uuid": "g-in", "name": "Opt-In LGPD"},
@@ -190,6 +190,74 @@ class WeniUpdateTests(unittest.TestCase):
         client.list_contacts.return_value = [contact]
         client.list_messages.return_value = []
         return client
+
+    def test_repeated_identity_blocks_use_batches_and_preserve_private_details(self):
+        from task_progress import TaskProgress
+        from weni_update import _apply_purchase_candidate
+
+        contacts = [
+            {"uuid": f"private-synthetic-{i}", "fields": {"cpf": "52998224725"}}
+            for i in range(1001)
+        ]
+        client = self._incremental_purchase_client(contacts[0])
+        client.list_contacts.return_value = contacts
+        farm = Mock()
+
+        def build(contact, **kwargs):
+            plan = ContactUpdatePlan(contact["uuid"])
+            _apply_purchase_candidate(
+                plan, contact, farm_client=farm, captured_at=kwargs["captured_at"]
+            )
+            return plan
+
+        with tempfile.TemporaryDirectory() as folder:
+            review = Path(folder) / "review.json"
+            with (
+                patch("weni_update.WeniClient", return_value=client),
+                patch("weni_update._open_farmalider", return_value=farm),
+                patch("weni_update.prepare_customers"),
+                patch(
+                    "weni_update.TaskProgress",
+                    side_effect=lambda *args, **kwargs: TaskProgress(
+                        *args, **kwargs, clock=lambda: 0.0
+                    ),
+                ),
+                patch("weni_update._build_contact_plan", side_effect=build),
+                patch(
+                    "weni_update.resolve_contact_order",
+                    return_value=({"status_confirmacao": "CPF_IDENTIDADE_AMBIGUA"}, []),
+                ),
+                patch("weni_update.logging.info") as info,
+                patch("weni_update.logging.warning") as warning,
+                patch("weni_update._append_audit"),
+            ):
+                stats = run_update(apply=False, full=True, review_out=review)
+            payload = json.loads(review.read_text(encoding="utf-8"))
+            report = review.with_suffix(".txt").read_text(encoding="utf-8-sig")
+            loaded, _, _ = load_review_snapshot(full=True, json_path=review)
+        lines = [call.args[0] % call.args[1:] for call in info.call_args_list]
+        progress = [line for line in lines if line.startswith("Preparação Weni [")]
+        self.assertEqual(len(progress), 3)
+        self.assertIn("lotes=1/2", progress[1])
+        self.assertIn("1000/1001", progress[1])
+        self.assertIn("identidade bloqueada=1000", progress[1])
+        self.assertIn("100%", progress[-1])
+        self.assertIn("lotes=2/2", progress[-1])
+        self.assertIn("identidade bloqueada=1001", progress[-1])
+        self.assertEqual(stats.contacts_considered, 1001)
+        self.assertEqual(
+            stats.order_resolution_counts, {"CPF_IDENTIDADE_AMBIGUA": 1001}
+        )
+        self.assertEqual(len(payload["order_diagnostics"]), 1001)
+        self.assertIn("private-synthetic-1000", report)
+        self.assertIn("CPF_IDENTIDADE_AMBIGUA", report)
+        self.assertEqual(loaded, [])
+        self.assertFalse(any("private-synthetic-" in line for line in lines))
+        self.assertFalse(
+            any("pedido bloqueado" in str(call) for call in warning.call_args_list)
+        )
+        client.update_contact_fields.assert_not_called()
+        client.contact_group_action.assert_not_called()
 
     def test_open_order_tracking_keeps_only_non_terminal_statuses(self) -> None:
         tracked: set[str] = set()
@@ -617,7 +685,8 @@ class WeniUpdateTests(unittest.TestCase):
         self.assertEqual(plan.fields["pedido_quantidade_itens"], "2, 1")
         self.assertEqual(plan.fields["pedido_valor_produtos"], "10, 5.5")
         self.assertEqual(plan.fields["pedido_valor"], 25.5)
-        self.assertEqual(plan.fields["ultima_compra"], "2026-10-03T09:00:00-03:00")
+        self.assertEqual(plan.fields["ultimo_pedido"], "123")
+        self.assertNotIn("ultima_compra", plan.fields)
         audit_plans([plan], opt_out_group_available=True)
 
     def test_api_first_ignores_legacy_ultimo_pedido(self) -> None:
@@ -1059,8 +1128,8 @@ class WeniUpdateTests(unittest.TestCase):
                 )
                 if status in (-2, -1, 0, 4, 1, 2):
                     self.assertEqual(
-                        plan.fields["ultima_compra"],
-                        "2026-10-03T09:00:00-03:00",
+                        plan.fields["ultimo_pedido"],
+                        "123",
                     )
                 else:
                     self.assertNotIn("ultima_compra", plan.fields)
@@ -1101,7 +1170,7 @@ class WeniUpdateTests(unittest.TestCase):
                 saved_fields = client.update_contact_fields.call_args.args[1]
                 self.assertEqual(saved_fields["pedido_status"], str(status))
                 if status in (-2, -1, 0, 4, 1, 2):
-                    self.assertIn("ultima_compra", saved_fields)
+                    self.assertIn("ultimo_pedido", saved_fields)
                 else:
                     self.assertNotIn("ultima_compra", saved_fields)
                 self.assertEqual(
@@ -1122,7 +1191,8 @@ class WeniUpdateTests(unittest.TestCase):
         farm.get_pedido.return_value["capa"]["emissao"] = "2026-10-04T01:30:00Z"
         plan = self._purchase_plan(contact, farm)
         self.assertEqual(plan.fields["pedido_data"], "03/10/26 22:30:00")
-        self.assertEqual(plan.fields["ultima_compra"], "2026-10-03T22:30:00-03:00")
+        self.assertEqual(plan.fields["ultimo_pedido"], "123")
+        self.assertNotIn("ultima_compra", plan.fields)
 
     def test_same_order_corrects_future_weni_date_and_current_status(self) -> None:
         for current_id in ("123", "000123", {"value": "123"}):
@@ -1371,6 +1441,7 @@ class WeniUpdateTests(unittest.TestCase):
                 captured_at_utc="2026-10-03T12:00:00Z",
             )
             text = txt_path.read_text(encoding="utf-8-sig")
+            self.assertIn("Corte do snapshot em: 03/10/26 09:00:00", text)
             self.assertIn("Maria", text)
             self.assertIn("ativo  ->  recusado", text)
             self.assertIn("cpf: <vazio>  ->  52998224725", text)
@@ -1414,6 +1485,246 @@ class WeniUpdateTests(unittest.TestCase):
             )
             with self.assertRaisesRegex(PlanAuditError, "plano mudou"):
                 verify_review_snapshot([changed], full=True, json_path=json_path)
+
+    @patch("weni_update._save_state")
+    @patch("weni_update._append_audit")
+    @patch("weni_update.WeniClient")
+    def test_incremental_review_rejects_tampering_wrong_mode_and_invalid_cutoff(
+        self, client_cls, _audit, save_state
+    ):
+        client = client_cls.return_value
+        client.list_fields.return_value = self._required_weni_fields()
+        client.list_groups.return_value = [
+            {"uuid": "g-in", "name": "Opt-In LGPD"},
+            {"uuid": "g-out", "name": "Opt-Out LGPD"},
+        ]
+        plan = ContactUpdatePlan(contact_uuid="u1", fields={"idade": 37})
+        for variant in ("tampered", "wrong_mode", "invalid_cutoff"):
+            with self.subTest(variant=variant), tempfile.TemporaryDirectory() as tmp:
+                review = Path(tmp) / "review.json"
+                write_review_snapshot(
+                    [plan],
+                    UpdateStats(),
+                    full=False,
+                    json_path=review,
+                    captured_at_utc="2026-10-03T12:00:00Z",
+                )
+                payload = json.loads(review.read_text(encoding="utf-8"))
+                if variant == "tampered":
+                    payload["plans"][0]["changes"]["idade"] = 38
+                elif variant == "wrong_mode":
+                    payload["mode"] = "full"
+                else:
+                    payload["captured_at_utc"] = ""
+                review.write_text(json.dumps(payload), encoding="utf-8")
+                with (
+                    patch(
+                        "weni_update.resolve_window",
+                        side_effect=AssertionError("Não recalcular janela"),
+                    ),
+                    patch(
+                        "weni_update._open_farmalider",
+                        side_effect=AssertionError("Não repetir consultas"),
+                    ),
+                    self.assertRaises(PlanAuditError),
+                ):
+                    run_update(apply=True, require_review=review)
+        client.get_contact.assert_not_called()
+        client.update_contact_fields.assert_not_called()
+        client.contact_group_action.assert_not_called()
+        save_state.assert_not_called()
+
+    @patch("weni_update._save_state")
+    @patch("weni_update._append_audit")
+    @patch("weni_update.WeniClient")
+    def test_incremental_review_is_frozen_and_resumes_without_repeating_writes(
+        self, client_cls, _audit, save_state
+    ):
+        plans = [
+            ContactUpdatePlan(
+                contact_uuid=uid, fields={"idade": age}, previous={"idade": None}
+            )
+            for uid, age in (("u1", 27), ("u2", 31), ("u3", 41), ("u4", 44), ("u5", 45))
+        ]
+        contacts = {
+            uid: {"uuid": uid, "groups": [], "fields": fields}
+            for uid, fields in (
+                ("u1", {}),
+                ("u2", {"idade": 99}),
+                ("u3", {"idade": 41}),
+                ("u5", {}),
+            )
+        }
+        client = client_cls.return_value
+        client.list_fields.return_value = self._required_weni_fields()
+        client.list_groups.return_value = [
+            {"uuid": "g-in", "name": "Opt-In LGPD"},
+            {"uuid": "g-out", "name": "Opt-Out LGPD"},
+        ]
+
+        def get_contact(*, uuid):
+            if uuid == "u4":
+                raise RuntimeError("Falha de leitura simulada")
+            return deepcopy(contacts[uuid])
+
+        def update_fields(uuid, fields):
+            if uuid == "u5":
+                raise RuntimeError("Falha de gravação simulada")
+            contacts[uuid]["fields"].update(fields)
+            return deepcopy(contacts[uuid])
+
+        client.get_contact.side_effect = get_contact
+        client.update_contact_fields.side_effect = update_fields
+        with tempfile.TemporaryDirectory() as tmp:
+            review = Path(tmp) / "review.json"
+            write_review_snapshot(
+                plans,
+                UpdateStats(
+                    pending_retry_uuids=["pending-preparation"],
+                    orders_api_failed=1,
+                    order_diagnostics=[
+                        {
+                            "contact_uuid": "pending-order-no-change",
+                            "reason": "ERRO_ITENS_PEDIDO_API",
+                        }
+                    ],
+                    purchase_confirmed=27,
+                ),
+                full=False,
+                json_path=review,
+                captured_at_utc="2026-10-03T12:00:00Z",
+            )
+            original = review.read_bytes()
+            with (
+                patch(
+                    "weni_update.resolve_window",
+                    side_effect=AssertionError("Não recalcular janela"),
+                ),
+                patch(
+                    "weni_update._open_farmalider",
+                    side_effect=AssertionError("Não repetir preparação"),
+                ),
+                patch(
+                    "weni_update._build_contact_plan",
+                    side_effect=AssertionError("Não recalcular plano"),
+                ),
+            ):
+                first = run_update(apply=True, require_review=review)
+                resumed = run_update(apply=True, require_review=review)
+
+            self.assertEqual(first.contacts_updated, 1)
+            self.assertEqual(first.contacts_conflicted, 1)
+            self.assertEqual(first.contacts_already_satisfied, 1)
+            self.assertEqual(first.contacts_failed, 3)
+            self.assertEqual(first.orders_api_failed, 1)
+            self.assertEqual(first.purchase_confirmed, 27)
+            self.assertEqual(resumed.contacts_updated, 0)
+            self.assertEqual(resumed.contacts_already_satisfied, 2)
+            self.assertEqual(review.read_bytes(), original)
+            client.list_messages.assert_not_called()
+            client.list_contacts.assert_not_called()
+            successful = [
+                call
+                for call in client.update_contact_fields.call_args_list
+                if call.args[0] == "u1"
+            ]
+            self.assertEqual(len(successful), 1)
+            saved = save_state.call_args.args[0]
+            self.assertEqual(saved["last_success_utc"], "2026-10-03T12:00:00Z")
+            self.assertEqual(saved["last_mode"], "incremental-frozen-snapshot")
+            self.assertEqual(
+                saved["pending_order_retry_uuids"], ["pending-order-no-change"]
+            )
+            self.assertEqual(
+                saved["pending_conflict_uuids"],
+                ["pending-preparation", "u2", "u4", "u5"],
+            )
+
+    @patch("weni_update._save_state")
+    @patch("weni_update._append_audit")
+    @patch("weni_update.WeniClient")
+    def test_noturno_incremental_applies_its_review_and_leaves_drift_for_retry(
+        self, client_cls, _audit, save_state
+    ):
+        import run_noturno as nightly
+
+        contacts = {
+            uid: {"uuid": uid, "urns": [], "groups": [], "fields": {}}
+            for uid in ("u1", "u2")
+        }
+        client = client_cls.return_value
+        client.list_fields.return_value = self._required_weni_fields()
+        client.list_groups.return_value = [
+            {"uuid": "g-in", "name": "Opt-In LGPD"},
+            {"uuid": "g-out", "name": "Opt-Out LGPD"},
+        ]
+        client.list_contacts.return_value = list(contacts.values())
+        client.list_messages.return_value = []
+        client.get_contact.side_effect = lambda *, uuid: deepcopy(contacts[uuid])
+        plans = {
+            uid: ContactUpdatePlan(
+                contact_uuid=uid, fields={"idade": 37}, previous={"idade": None}
+            )
+            for uid in contacts
+        }
+        observed = []
+        calls = []
+        cutoff = datetime(2026, 10, 3, 12, tzinfo=UTC)
+
+        def runner(arguments, **kwargs):
+            calls.append(arguments)
+            if arguments[0] != "app/run_update_weni.py" or "--check-only" in arguments:
+                return 0
+            if "--dry-run" in arguments:
+                review = Path(arguments[arguments.index("--review-out") + 1])
+                run_update(apply=False, review_out=review)
+                save_state.assert_not_called()
+                contacts["u2"]["fields"]["idade"] = 88
+                return 0
+            review = Path(arguments[arguments.index("--require-review") + 1])
+            with (
+                patch(
+                    "weni_update.resolve_window",
+                    side_effect=AssertionError("Não repetir janela"),
+                ),
+                patch(
+                    "weni_update._open_farmalider",
+                    side_effect=AssertionError("Não repetir consultas"),
+                ),
+                patch(
+                    "weni_update._build_contact_plan",
+                    side_effect=AssertionError("Não repetir plano"),
+                ),
+            ):
+                observed.append(run_update(apply=True, require_review=review))
+            return 0
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch(
+                "weni_update.resolve_window",
+                return_value=UpdateWindow(started_at=cutoff, after=None, full=False),
+            ),
+            patch("weni_update._open_farmalider", return_value=None),
+            patch(
+                "weni_update._build_contact_plan",
+                side_effect=lambda contact, **kwargs: plans[contact["uuid"]],
+            ),
+        ):
+            root = Path(tmp)
+            code = nightly.execute(root, runner=runner)
+            result = json.loads(
+                next((root / "logs/noturno").glob("*/resultado.json")).read_text(
+                    encoding="utf-8"
+                )
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(result["status"], "concluido")
+        self.assertEqual(len(calls), 11)
+        self.assertEqual(observed[0].contacts_updated, 1)
+        self.assertEqual(observed[0].contacts_conflicted, 1)
+        client.update_contact_fields.assert_called_once_with("u1", {"idade": 37})
+        self.assertEqual(save_state.call_args.args[0]["pending_conflict_uuids"], ["u2"])
 
     @patch("weni_update._save_state")
     @patch("weni_update._append_audit")
@@ -1693,7 +2004,7 @@ class WeniUpdateTests(unittest.TestCase):
     @patch("weni_update._open_farmalider", return_value=None)
     @patch("weni_update.resolve_window")
     @patch("weni_update.WeniClient")
-    def test_apply_failure_never_advances_checkpoint(
+    def test_apply_failure_keeps_contact_pending_and_continues(
         self,
         client_cls,
         resolve_window_mock,
@@ -1721,14 +2032,291 @@ class WeniUpdateTests(unittest.TestCase):
                 "fields": {},
             }
         ]
-        client.update_contact_fields.side_effect = RuntimeError("falha simulada")
+        client.list_contacts.return_value.append(
+            {
+                "uuid": "u2",
+                "urns": ["whatsapp:5591988888888"],
+                "groups": [],
+                "fields": {},
+            }
+        )
+        client.update_contact_fields.side_effect = [RuntimeError("falha simulada"), {}]
 
-        with self.assertRaisesRegex(RuntimeError, "checkpoint não foi avançado"):
-            run_update(apply=True, full=False)
+        result = run_update(apply=True, full=False)
+        self.assertEqual(result.contacts_failed, 1)
+        self.assertEqual(result.contacts_updated, 1)
+        self.assertEqual(client.update_contact_fields.call_count, 2)
+        saved = save_state_mock.call_args.args[0]
+        self.assertEqual(saved["pending_conflict_uuids"], ["u1"])
+        self.assertEqual(saved["last_success_utc"], "2026-10-03T12:00:00Z")
+        self.assertEqual(append_audit_mock.call_count, 2)
 
-        client.update_contact_fields.assert_called_once()
-        save_state_mock.assert_not_called()
-        append_audit_mock.assert_called_once()
+    @patch("weni_update._save_state")
+    @patch("weni_update._append_audit")
+    @patch("weni_update._open_farmalider", return_value=None)
+    @patch("weni_update.WeniClient")
+    def test_incremental_retry_recovers_messages_older_than_checkpoint(
+        self, client_cls, _farm, _audit, save_state
+    ):
+        from datetime import datetime
+
+        started = datetime(2026, 10, 3, 12, tzinfo=UTC)
+        client = client_cls.return_value
+        client.list_fields.return_value = self._required_weni_fields()
+        client.list_groups.return_value = [{"uuid": "g1", "name": "Opt-Out LGPD"}]
+        client.list_contacts.return_value = [
+            {
+                "uuid": "u1",
+                "urns": ["whatsapp:5591999999999"],
+                "groups": [],
+                "fields": {},
+            }
+        ]
+        old = {
+            "id": "old-in",
+            "direction": "in",
+            "text": "Tenho 37 anos",
+            "created_on": "2026-10-01T12:00:00Z",
+        }
+        client.list_messages.side_effect = lambda **kw: (
+            [old] if kw.get("contact") == "u1" else []
+        )
+        with (
+            patch(
+                "weni_update._load_state",
+                return_value={"pending_conflict_uuids": ["u1"]},
+            ),
+            patch(
+                "weni_update.resolve_window",
+                return_value=UpdateWindow(
+                    started_at=started, after=started, full=False
+                ),
+            ),
+        ):
+            result = run_update(apply=True)
+        self.assertEqual(result.contacts_updated, 1)
+        self.assertEqual(client.update_contact_fields.call_args.args[1]["idade"], 37)
+        client.list_messages.assert_any_call(contact="u1", before=started)
+        self.assertEqual(save_state.call_args.args[0]["pending_conflict_uuids"], [])
+
+    @patch("weni_update._save_state")
+    @patch("weni_update._append_audit")
+    @patch("weni_update._open_farmalider", return_value=None)
+    @patch("weni_update.WeniClient")
+    def test_incremental_order_retry_recovers_contacts_outside_modified_window(
+        self, client_cls, _farm, _audit, save_state
+    ):
+        from datetime import datetime
+
+        started = datetime(2026, 10, 3, 12, tzinfo=UTC)
+        client = client_cls.return_value
+        client.list_fields.return_value = self._required_weni_fields()
+        client.list_groups.return_value = [{"uuid": "g1", "name": "Opt-Out LGPD"}]
+        client.list_contacts.return_value = [
+            {
+                "uuid": "u1",
+                "urns": ["whatsapp:5591999999999"],
+                "groups": [],
+                "fields": {},
+            }
+        ]
+        old = {
+            "id": "old-in",
+            "direction": "in",
+            "text": "Tenho 37 anos",
+            "created_on": "2026-10-01T12:00:00Z",
+        }
+        client.list_messages.side_effect = lambda **kw: (
+            [old] if kw.get("contact") == "u1" else []
+        )
+        with (
+            patch(
+                "weni_update._load_state",
+                return_value={"pending_order_retry_uuids": ["u1"]},
+            ),
+            patch(
+                "weni_update.resolve_window",
+                return_value=UpdateWindow(
+                    started_at=started, after=started, full=False
+                ),
+            ),
+        ):
+            result = run_update(apply=True)
+        self.assertEqual(result.contacts_updated, 1)
+        self.assertEqual(client.update_contact_fields.call_args.args[1]["idade"], 37)
+        client.list_messages.assert_any_call(contact="u1", before=started)
+        self.assertEqual(save_state.call_args.args[0]["pending_conflict_uuids"], [])
+
+    @patch("weni_update._save_state")
+    @patch("weni_update._append_audit")
+    @patch("weni_update.WeniClient")
+    def test_frozen_apply_failure_preserves_pending_and_applies_other_contact(
+        self, client_cls, _audit, save_state
+    ):
+        client = client_cls.return_value
+        client.list_fields.return_value = self._required_weni_fields()
+        client.list_groups.return_value = [{"uuid": "g1", "name": "Opt-Out LGPD"}]
+        client.get_contact.side_effect = lambda **kw: {
+            "uuid": kw["uuid"],
+            "fields": {},
+            "urns": [],
+            "groups": [],
+        }
+        plans = [
+            ContactUpdatePlan(contact_uuid=uid, fields={"idade": 37})
+            for uid in ("u1", "u2")
+        ]
+        client.update_contact_fields.side_effect = [RuntimeError("falha simulada"), {}]
+        payload = {"summary": {}, "captured_at_utc": "2026-10-03T12:00:00Z"}
+        with (
+            patch(
+                "weni_update.load_review_snapshot",
+                return_value=(plans, payload, "hash"),
+            ),
+            patch("weni_update.audit_plans"),
+            patch(
+                "weni_update._prepare_frozen_plan_for_apply",
+                side_effect=lambda plan, *args, **kw: (plan, ""),
+            ),
+        ):
+            result = run_update(
+                apply=True, full=True, require_review=Path("sintetico.json")
+            )
+        self.assertEqual(result.contacts_failed, 1)
+        self.assertEqual(result.contacts_updated, 1)
+        self.assertEqual(client.update_contact_fields.call_count, 2)
+        self.assertEqual(save_state.call_args.args[0]["pending_conflict_uuids"], ["u1"])
+
+    @patch("weni_update._save_state")
+    @patch("weni_update._append_audit")
+    @patch("weni_update._open_farmalider", return_value=None)
+    @patch("weni_update.WeniClient")
+    def test_failed_pending_contact_lookup_does_not_stop_healthy_contacts(
+        self, client_cls, _farm, _audit, save_state
+    ):
+        from datetime import datetime
+
+        started = datetime(2026, 10, 3, 12, tzinfo=UTC)
+        client = client_cls.return_value
+        client.list_fields.return_value = self._required_weni_fields()
+        client.list_groups.return_value = [{"uuid": "g1", "name": "Opt-Out LGPD"}]
+        client.list_contacts.return_value = [
+            {
+                "uuid": "u2",
+                "urns": ["whatsapp:5591999999999"],
+                "groups": [],
+                "fields": {},
+            }
+        ]
+        client.list_messages.return_value = []
+        client.get_contact.side_effect = RuntimeError("falha simulada")
+        with (
+            patch(
+                "weni_update._load_state",
+                return_value={"pending_conflict_uuids": ["u1"]},
+            ),
+            patch(
+                "weni_update.resolve_window",
+                return_value=UpdateWindow(
+                    started_at=started, after=started, full=False
+                ),
+            ),
+        ):
+            result = run_update(apply=True)
+        self.assertEqual(result.contacts_failed, 1)
+        self.assertEqual(result.contacts_updated, 1)
+        self.assertEqual(save_state.call_args.args[0]["pending_conflict_uuids"], ["u1"])
+        client.get_contact.assert_called_once_with(uuid="u1")
+
+    @patch("weni_update._save_state")
+    @patch("weni_update._append_audit")
+    @patch("weni_update.WeniClient")
+    def test_frozen_snapshot_skips_verified_deduplicated_contact_without_conflict(
+        self, client_cls, _audit, save_state
+    ):
+        client = client_cls.return_value
+        client.list_fields.return_value = self._required_weni_fields()
+        client.list_groups.return_value = [{"uuid": "g1", "name": "Opt-Out LGPD"}]
+        client.get_contact.return_value = {
+            "uuid": "u2",
+            "fields": {},
+            "urns": [],
+            "groups": [],
+        }
+        plans = [
+            ContactUpdatePlan(contact_uuid=uid, fields={"idade": 37})
+            for uid in ("u1", "u2")
+        ]
+        payload = {"summary": {}, "captured_at_utc": "2026-10-03T12:00:00Z"}
+        with (
+            patch(
+                "weni_update.load_review_snapshot",
+                return_value=(plans, payload, "hash"),
+            ),
+            patch("weni_update.audit_plans"),
+            patch(
+                "weni_update._prepare_frozen_plan_for_apply",
+                side_effect=lambda plan, *args, **kw: (plan, ""),
+            ),
+        ):
+            result = run_update(
+                apply=True,
+                full=True,
+                require_review=Path("sintetico.json"),
+                deduplicated_uuids={"u1"},
+            )
+        self.assertEqual(result.contacts_failed, 0)
+        self.assertEqual(result.contacts_conflicted, 0)
+        self.assertEqual(result.contacts_updated, 1)
+        client.get_contact.assert_called_once_with(uuid="u2")
+        client.update_contact_fields.assert_called_once_with("u2", {"idade": 37})
+
+    @patch("weni_update._save_state")
+    @patch("weni_update._append_audit")
+    @patch("weni_update.WeniClient")
+    def test_frozen_snapshot_holds_reserved_contact_and_applies_remainder(
+        self, client_cls, _audit, save_state
+    ):
+        client = client_cls.return_value
+        client.list_fields.return_value = self._required_weni_fields()
+        client.list_groups.return_value = [{"uuid": "g1", "name": "Opt-Out LGPD"}]
+        client.get_contact.return_value = {
+            "uuid": "u2",
+            "fields": {},
+            "urns": [],
+            "groups": [],
+        }
+        plans = [
+            ContactUpdatePlan(contact_uuid=uid, fields={"idade": 37})
+            for uid in ("u1", "u2")
+        ]
+        payload = {"summary": {}, "captured_at_utc": "2026-10-03T12:00:00Z"}
+        from reservas_farma import Reservas
+        payload["reservas_farma_sha256"] = "teste"
+        with (
+            patch("weni_update.reservas_farma.carregar", return_value=Reservas("teste", frozenset({"u1"}))),
+            patch(
+                "weni_update.load_review_snapshot",
+                return_value=(plans, payload, "hash"),
+            ),
+            patch("weni_update.audit_plans"),
+            patch(
+                "weni_update._prepare_frozen_plan_for_apply",
+                side_effect=lambda plan, *args, **kw: (plan, ""),
+            ),
+        ):
+            result = run_update(
+                apply=True,
+                full=True,
+                require_review=Path("sintetico.json"),
+            )
+        self.assertEqual(result.contatos_reservados, 1)
+        self.assertIn("u1", save_state.call_args.args[0]["pending_conflict_uuids"])
+        self.assertEqual(result.contacts_failed, 0)
+        self.assertEqual(result.contacts_conflicted, 0)
+        self.assertEqual(result.contacts_updated, 1)
+        client.get_contact.assert_called_once_with(uuid="u2")
+        client.update_contact_fields.assert_called_once_with("u2", {"idade": 37})
 
     @patch("weni_update._open_farmalider", return_value=None)
     @patch("weni_update.resolve_window")
@@ -1977,4 +2565,4 @@ class GoogleAdsWeniUpdateTests(unittest.TestCase):
         self.assertNotIn("ultimo_anuncio_canal_destino", plan.fields)
 
 
-# NexoFlow 1.0
+# NexoFlow 1.5.13

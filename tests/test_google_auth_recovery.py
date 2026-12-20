@@ -48,6 +48,7 @@ class GoogleAuthRecoveryTests(unittest.TestCase):
             {"spreadsheetId": "synthetic-sheet", "properties": {"title": "Teste"}}
         )
         with (
+            patch("ds_backend.contract.reject_google_sheets"),
             patch("google_sheets.GOOGLE_CREDENTIALS_FILE") as credential_path,
             patch("google_sheets.gspread.service_account", return_value=client),
             patch.object(GoogleSheetsStore, "_initialize_structure"),

@@ -23,6 +23,8 @@ from main import (
     split_contacts,
     validate_contacts,
 )
+from project_paths import launcher_path, launcher_version
+from versioning import CURRENT_VERSION, windows_version
 from weni_client import WeniClient
 
 
@@ -283,8 +285,9 @@ class CurrentIntegrationTests(unittest.TestCase):
         response_404 = Mock(status_code=404, headers={})
         initial_base = client.base_url
 
-        def switch_route(*, reason: str) -> bool:
+        def switch_route(*, reason: str, attempt: int = 1) -> bool:
             self.assertTrue(reason)
+            self.assertGreaterEqual(attempt, 1)
             os.environ["WENI_PROXY_ACTIVE"] = "1"
             return client._sync_base_url_from_environment()
 
@@ -655,7 +658,9 @@ class CurrentIntegrationTests(unittest.TestCase):
         self.assertEqual(rows[0]["farmalider_cliente_status"], "CPF_CONFIRMADO")
         farm.get_cliente_by_cpf.assert_not_called()
 
-    def test_validate_contacts_aborts_on_high_unrecovered_error_rate(self) -> None:
+    def test_validate_contacts_preserves_pending_on_high_individual_error_rate(
+        self,
+    ) -> None:
         class FailingClient:
             def get_cliente_by_cpf(self, cpf: str):
                 raise FarmaliderError("falha simulada")
@@ -680,16 +685,19 @@ class CurrentIntegrationTests(unittest.TestCase):
         with (
             patch("main.FARMALIDER_BATCH_SIZE", 2),
             patch("main.FARMALIDER_MAX_WORKERS", 2),
-            patch("main.FARMALIDER_BATCH_ERROR_ABORT_MIN_ERRORS", 1),
-            patch("main.FARMALIDER_BATCH_ERROR_ABORT_RATE", 0.5),
+            patch("main.FARMALIDER_BATCH_ERROR_WARN_MIN_ERRORS", 1),
+            patch("main.FARMALIDER_BATCH_ERROR_WARN_RATE", 0.5),
         ):
-            with self.assertRaises(FarmaliderError):
-                validate_contacts(
-                    rows,
-                    farm_client=FailingClient(),  # type: ignore[arg-type]
-                    farm_settings=FarmaliderSettings(True, "token", False),
-                    sync_time="2026-09-30T21:00:00+00:00",
-                )
+            stats = validate_contacts(
+                rows,
+                farm_client=FailingClient(),  # type: ignore[arg-type]
+                farm_settings=FarmaliderSettings(True, "token", False),
+                sync_time="2026-09-30T21:00:00+00:00",
+            )
+        self.assertEqual(stats.api_errors, 2)
+        self.assertTrue(
+            all(row["farmalider_cliente_status"] == "ERRO_API" for row in rows)
+        )
 
     def test_validate_contacts_queries_each_unique_cpf_once(self) -> None:
         class FakeClient:
@@ -780,7 +788,7 @@ class CurrentIntegrationTests(unittest.TestCase):
 
     def test_windows_launcher_exists(self) -> None:
         root = Path(__file__).resolve().parents[1]
-        launcher = root / "NexoFlow Analytics.exe"
+        launcher = launcher_path(root, "NexoFlow Analytics.exe")
         self.assertTrue(launcher.exists())
         self.assertGreater(launcher.stat().st_size, 1024)
         data = launcher.read_bytes()
@@ -788,7 +796,7 @@ class CurrentIntegrationTests(unittest.TestCase):
         self.assertIn(b"NexoFlowOperationLock", data)
         self.assertIn(b'requestedExecutionLevel level="asInvoker"', data)
         self.assertIn(b".rsrc", data)
-        self.assertIn(b"NexoFlowNativeLauncher=1.0", data)
+        self.assertIn(b"NexoFlowNativeLauncher=1.5", data)
         self.assertIn(b"CreateProcessW", data)
         self.assertNotIn(b"\x00system\x00", data)
         self.assertNotIn(b"powershell.exe", data)
@@ -825,12 +833,15 @@ class CurrentIntegrationTests(unittest.TestCase):
         self.assertIn("-Verb RunAs", text)
         self.assertIn("NexoFlow-Uninstall-Stage2.ps1", text)
         self.assertIn("installer\\uninstall.ps1", wrapper_text)
-        optional_exe = root / "NexoFlow Uninstall.exe"
+        optional_exe = launcher_path(root, "NexoFlow Uninstall.exe")
         if optional_exe.exists():
             data = optional_exe.read_bytes()
             self.assertTrue(data.startswith(b"MZ"))
-            self.assertIn(b"NexoFlowNativeLauncher=1.0", data)
-            self.assertIn("1.0.0.0".encode("utf-16le"), data)
+            self.assertIn(b"NexoFlowNativeLauncher=1.5", data)
+            self.assertIn(
+                windows_version(launcher_version(root, "NexoFlow Uninstall.exe")).encode("utf-16le"),
+                data,
+            )
 
     def test_installer_repairs_and_validates_required_components(self) -> None:
         root = Path(__file__).resolve().parents[1]
@@ -869,8 +880,8 @@ class CurrentIntegrationTests(unittest.TestCase):
         self.assertIn("function Get-Sha256File", install)
         self.assertIn("CurrentVersion\\Uninstall\\NexoFlow", install)
         self.assertIn("NexoFlow Analytics.lnk", install)
-        # O fluxo atual aceita Python 3.11+ e inclui o instalador 3.14.8 como
-        # fallback local. O teste antigo ainda exigia o identificador WinGet
+        # O fluxo atual aceita Python 3.11+ e baixa o instalador 3.14.8 como
+        # fallback verificado. O teste antigo ainda exigia o identificador WinGet
         # Python.Python.3.12, que foi removido deliberadamente do instalador.
         self.assertNotIn("Python.Python.3.12", install)
         self.assertIn("python-3.14.8-amd64.exe", install)
@@ -962,7 +973,7 @@ class CurrentIntegrationTests(unittest.TestCase):
 
     def test_update_weni_launcher_and_batches_exist(self) -> None:
         root = Path(__file__).resolve().parents[1]
-        launcher = root / "NexoFlow Weni.exe"
+        launcher = launcher_path(root, "NexoFlow Weni.exe")
         self.assertTrue(launcher.exists())
         data = launcher.read_bytes()
         self.assertTrue(data.startswith(b"MZ"))
@@ -984,7 +995,7 @@ class CurrentIntegrationTests(unittest.TestCase):
 
     def test_update_weni_executable_embeds_dedicated_icon(self) -> None:
         root = Path(__file__).resolve().parents[1]
-        launcher = (root / "NexoFlow Weni.exe").read_bytes()
+        launcher = (launcher_path(root, "NexoFlow Weni.exe")).read_bytes()
         update_images = _ico_images(root / "assets" / "NexoFlow_Weni.ico")
         analytics_images = _ico_images(root / "assets" / "NexoFlow.ico")
         self.assertTrue(update_images)
@@ -995,7 +1006,7 @@ class CurrentIntegrationTests(unittest.TestCase):
 
     def test_terminal_executable_embeds_dedicated_icon(self) -> None:
         root = Path(__file__).resolve().parents[1]
-        launcher = (root / "NexoFlow Terminal.exe").read_bytes()
+        launcher = (launcher_path(root, "NexoFlow Terminal.exe")).read_bytes()
         terminal_images = _ico_images(root / "assets" / "NexoFlow_Terminal.ico")
         analytics_images = _ico_images(root / "assets" / "NexoFlow.ico")
         self.assertTrue(terminal_images)
@@ -1006,8 +1017,8 @@ class CurrentIntegrationTests(unittest.TestCase):
 
     def test_update_weni_executable_has_icon_revision_marker(self) -> None:
         root = Path(__file__).resolve().parents[1]
-        data = (root / "NexoFlow Weni.exe").read_bytes()
-        self.assertIn(b"NexoFlowWeniIconRevision=1.0", data)
+        data = (launcher_path(root, "NexoFlow Weni.exe")).read_bytes()
+        self.assertIn(b"NexoFlowWeniIconRevision=1.5", data)
 
     def test_installer_refreshes_windows_icon_cache(self) -> None:
         root = Path(__file__).resolve().parents[1]
@@ -1017,7 +1028,7 @@ class CurrentIntegrationTests(unittest.TestCase):
         self.assertIn("-ClearIconCache", install)
         self.assertIn("-show", install)
         self.assertIn(
-            "Refresh-NexoFlowIconCache -Executables @($appExe, $updateExe, $recompraExe, $terminalExe, $planilhaExe, $uninstallExe)",
+            "Refresh-NexoFlowIconCache -Executables @($appExe, $updateExe, $recompraExe, $terminalExe, $planilhaExe, $uninstallExe, $nightExe)",
             install,
         )
 
@@ -1058,11 +1069,11 @@ class CurrentIntegrationTests(unittest.TestCase):
         self,
     ) -> None:
         root = Path(__file__).resolve().parents[1]
-        terminal = (root / "NexoFlow Terminal.exe").read_bytes()
+        terminal = (launcher_path(root, "NexoFlow Terminal.exe")).read_bytes()
         runner = (root / "app/run_terminal.py").read_text(encoding="utf-8")
         self.assertTrue(terminal.startswith(b"MZ"))
         self.assertIn(b"app/run_terminal.py", terminal)
-        self.assertIn(b"NexoFlowTerminalIconRevision=1.0", terminal)
+        self.assertIn(b"NexoFlowTerminalIconRevision=1.5", terminal)
         self.assertIn(b'requestedExecutionLevel level="asInvoker"', terminal)
         self.assertIn("configure_proxy()", runner)
         self.assertIn("HTTP_PROXY", runner)
@@ -1092,14 +1103,14 @@ class CurrentIntegrationTests(unittest.TestCase):
             "NexoFlow Weni.exe",
             "NexoFlow Terminal.exe",
         ):
-            data = (root / name).read_bytes()
-            self.assertIn(b"NexoFlowNativeLauncher=1.0", data)
+            data = launcher_path(root, name).read_bytes()
+            self.assertIn(b"NexoFlowNativeLauncher=1.5", data)
             self.assertIn(b"CreateProcessW", data)
             self.assertNotIn(b"\x00system\x00", data)
-        optional_exe = root / "NexoFlow Uninstall.exe"
+        optional_exe = launcher_path(root, "NexoFlow Uninstall.exe")
         if optional_exe.exists():
             data = optional_exe.read_bytes()
-            self.assertIn(b"NexoFlowNativeLauncher=1.0", data)
+            self.assertIn(b"NexoFlowNativeLauncher=1.5", data)
             self.assertNotIn(b"NexoFlowNativeLauncher=6.", data)
         self.assertTrue((root / "installer" / "uninstall.ps1").exists())
         self.assertTrue((root / "desinstalar_nexoflow.cmd").exists())
@@ -1118,7 +1129,7 @@ class CurrentIntegrationTests(unittest.TestCase):
         self.assertIn("NexoFlow Console.lnk", uninstall)
         self.assertIn("NexoFlow - Update Weni.lnk", install)
         self.assertIn("NexoFlow Console.lnk", install)
-        self.assertIn("$AppVersion = '1.0'", install)
+        self.assertIn(f"$AppVersion = '{CURRENT_VERSION}'", install)
         self.assertIn("${exePath}: $($_.Exception.Message)", install)
         self.assertNotIn("$exePath: $($_.Exception.Message)", install)
 
@@ -1141,9 +1152,13 @@ class CurrentIntegrationTests(unittest.TestCase):
         )
         runner = (root / "app/run_checkup_tests.py").read_text(encoding="utf-8")
         self.assertIn("app/run_checkup_tests.py", batch)
+        self.assertNotIn("--development-tests", batch)
+        self.assertNotIn("compileall", batch)
+        self.assertIn("def operational_checkup(", runner)
+        self.assertIn("if args.development_tests:", runner)
         self.assertIn("logging.disable(logging.CRITICAL)", runner)
         self.assertIn('warnings.simplefilter("ignore")', runner)
-        self.assertIn("TextTestRunner(verbosity=0)", runner)
+        self.assertIn("TextTestRunner(verbosity=0, buffer=True)", runner)
         self.assertIn("result.wasSuccessful()", runner)
 
     def test_batch_files_are_cmd_compatible_without_utf8_bom(self) -> None:
@@ -1172,4 +1187,4 @@ class CurrentIntegrationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-# NexoFlow 1.0
+# NexoFlow 1.5.13

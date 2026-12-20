@@ -1,4 +1,10 @@
-# NexoFlow 1.0 — Weni
+# NexoFlow — Weni
+
+A rotina atende **FarmaLíder e Pets Líder**. Escolha o perfil ao abrir o mesmo executável; cada marca usa sua organização, token, planilhas e estado. Veja [campos, campanhas e fluxos](SEGMENTOS%20E%20FLUXOS.md).
+
+O NexoFlow identifica pedidos registrados na API **independentemente de terem sido feitos por conversa na Weni, ligação telefônica ou outro atendimento externo**. A rotina Weni faz a correspondência com os contatos e retroalimenta a base com os dados disponíveis, propondo criar os cadastros ausentes com identidade e pedido validados. Nos aplicativos individuais, a aplicação segue a revisão solicitada; no Noturno, ela é automática. O canal específico da compra só é informado quando há evidência: estar na API não prova que o pedido veio da Weni ou de uma ligação.
+
+Os marcos de versões citados abaixo preservam a evolução da política. Para estado atual, escopo e evidências, consultar a [Base Mestre](planejamento/DIRETRIZES_E_CONHECIMENTO_NEXOFLOW.md) e o changelog.
 
 ## Objetivo
 
@@ -7,7 +13,7 @@ A rotina **NexoFlow Weni** elimina o processo manual de exportar mensagens/conta
 ## Acompanhamento no CMD
 
 Durante consultas, preparação, dry-run e aplicação, o CMD e o log recebem
-atualizações a cada 2 segundos, inclusive durante espera pela API:
+progresso por lotes de 1.000 contatos e atualizações a cada 15 segundos, inclusive durante espera pela API:
 
 ```text
 Aplicação Weni [##########----------]  50% | 9500/19000 contatos | 30.0 contatos/s | decorrido=00:05:17 | restante estimado=00:05:17 | aplicados=9400; conflitos=50; já corretos=50; falhas=0
@@ -17,7 +23,7 @@ A barra vai de 0% a 100% **em cada etapa com total conhecido**. Um contato
 avança a contagem depois de seu processamento e do registro de auditoria,
 inclusive se for ignorado por conflito ou já estiver correto. Aplicados são
 mostrados separadamente: percentual processado não significa percentual gravado.
-Falhas interrompem a etapa sem indicar conclusão.
+Falhas isoladas deixam apenas o contato ou lote pendente; os demais continuam.
 
 A velocidade de contatos/registros usa o trabalho concluído nos últimos dez
 segundos; o tempo restante usa a média desde o início da etapa. Esperas e
@@ -70,9 +76,15 @@ A rotina faz dry-run completo, gera um relatório detalhado para revisão humana
 
 Na carga de 100% ou em partes de 25%, o Bloco de Notas abre o relatório e o CMD aguarda a janela de confirmação. Depois de revisar, digite `CARGA COMPLETA REVISADA` nessa janela. Fechar o editor não autoriza o apply. Cancelar ou fechar a confirmação impede a gravação e mantém o CMD aberto até você pressionar uma tecla. Se a confirmação falhar, o código de erro também permanece visível.
 
+O bloqueio `logs/duplicados/execucao.lock` impede cargas Weni simultâneas. Na rotina atualizada, a presença desse arquivo não impede uma nova execução: o sistema operacional libera o bloqueio quando a anterior termina, inclusive após encerramento forçado. Bloqueios do formato antigo são recuperados quando o processo anterior está comprovadamente encerrado. Não apague o arquivo durante uma carga; se não for possível verificar seu proprietário, preserve-o para diagnóstico.
+
+O andamento da preparação, auditoria e aplicação é consolidado em lotes de 1.000 contatos ou registros, com percentual, lotes concluídos, velocidade e tempo restante. Durante esperas, há uma atualização a cada 15 segundos. Bloqueios repetidos de identidade aparecem como contagens no progresso e no resumo; o relatório privado de revisão contém UUID e motivo de cada pendência, inclusive dos contatos sem alteração proposta. A conclusão de um lote indica contatos processados, incluindo os ignorados ou pendentes; a quantidade efetivamente aplicada aparece separadamente.
+
+Na deduplicação, as leituras e conferências do BI mostram progresso por aba, em blocos de até 4.000 linhas verificadas, incluindo posições vazias. Durante essas etapas, a barra geral dos lotes fica pausada. Os backups informam linhas preservadas em blocos de até 40; a conferência inicial e a conferência após o reparo têm rótulos diferentes. O percentual pertence à etapa identificada na linha, sem indicar novas exclusões de contatos.
+
 O componente `scripts\confirmar_revisao_weni.ps1` faz parte do projeto completo e do Setup. Se ele estiver ausente, a rotina interrompe a carga antes da revisão e solicita a reinstalação do Setup atualizado.
 
-Depois de atualizar ou reinstalar o NexoFlow 1.0, gere um novo dry-run completo com a política atual de pagamento/status e revise o novo relatório. Em seguida, execute a carga completa do Analytics para atualizar Google Sheets e BI. Snapshots anteriores à nova política de cancelamento por pagamento 0 devem ser regenerados.
+Depois de atualizar ou reinstalar o NexoFlow 1.5.15, gere um novo dry-run completo com a política atual de pagamento/status e revise o novo relatório. Em seguida, execute a carga completa do Analytics para atualizar Google Sheets e BI. Snapshots anteriores à nova política de cancelamento por pagamento 0 devem ser regenerados.
 
 Arquivos gerados:
 
@@ -81,7 +93,7 @@ logs\weni_update_review_full.txt   relatório legível para o operador
 logs\weni_update_review_full.json  snapshot verificável do plano revisado
 ```
 
-O TXT é aberto automaticamente no Bloco de Notas. Ele mostra, por contato, valores anteriores e propostos, evidência técnica, ações de grupo e confirmação FarmaLíder. No NexoFlow 1.0, o plano revisado fica **congelado**. Depois da confirmação, o NexoFlow não recalcula mensagens nem inclui novos contatos no mesmo apply. Em vez disso, relê cada contato imediatamente antes de gravá-lo. Se os campos/URNs/fontes relevantes daquele contato mudaram, somente aquele contato é marcado como conflito e ignorado. Os demais continuam normalmente. O checkpoint usa o corte temporal do dry-run, permitindo que mensagens, contatos e conflitos posteriores sejam reprocessados na próxima incremental.
+O TXT é aberto automaticamente no Bloco de Notas. Ele mostra, por contato, valores anteriores e propostos, evidência técnica, ações de grupo e confirmação FarmaLíder. No NexoFlow 1.5.15, o plano revisado fica **congelado**. Depois da confirmação, o NexoFlow não recalcula mensagens nem inclui novos contatos no mesmo apply. Em vez disso, relê cada contato imediatamente antes de gravá-lo. Se os campos/URNs/fontes relevantes daquele contato mudaram, somente aquele contato é marcado como conflito e ignorado. Os demais continuam normalmente. O checkpoint usa o corte temporal do dry-run, permitindo que mensagens, contatos e conflitos posteriores sejam reprocessados na próxima incremental.
 
 ### Carga completa fragmentada em quatro partes
 
@@ -115,6 +127,8 @@ O teste é somente leitura e valida acesso a contatos, mensagens, grupos Opt-In 
 
 ## Campos que a rotina pode escrever
 
+A lista de referência usa `ultimo_pedido` (Texto com ID oficial) na Farma; no Pets, use `compra_recente` (Data e hora). `pedido_data` é Data e hora nos dois projetos. Os campos de maioridade abaixo são próprios da Farma.
+
 A lista é fechada e auditada:
 
 ```text
@@ -135,7 +149,7 @@ pedido_produtos
 pedido_quantidade_itens
 pedido_valor_produtos
 pedido_valor
-ultima_compra
+ultimo_pedido
 primeiro_anuncio_origem
 primeiro_anuncio_id
 primeiro_anuncio_titulo
@@ -189,7 +203,7 @@ Regras:
 - um campo específico não é apagado por ausência temporária da URN numa resposta da API;
 - clique/anúncio não é URN. `primeiro_anuncio_*` e `ultimo_anuncio_*` continuam registrando atribuição de mídia separadamente.
 
-A revisão humana mostra a URN e o canal principal, contabiliza alterações de identificação de canal e também informa quantos contatos receberam atribuição Google Ads. O snapshot de revisão do NexoFlow 1.0 usa schema 6, inclui guardas de concorrência e o corte temporal do dry-run. Snapshots incompatíveis são rejeitados para evitar apply com semântica incorreta.
+A revisão humana mostra a URN e o canal principal, contabiliza alterações de identificação de canal e também informa quantos contatos receberam atribuição Google Ads. O snapshot de revisão do NexoFlow 1.5.15 usa schema 6, inclui guardas de concorrência e o corte temporal do dry-run. Snapshots incompatíveis são rejeitados para evitar apply com semântica incorreta.
 
 
 
@@ -198,11 +212,11 @@ A carga completa foi adaptada para ambientes em que a Weni continua recebendo me
 
 Antes de cada contato ser gravado, o NexoFlow consulta novamente aquele contato na Weni. Para cada campo planejado, o valor atual precisa continuar igual ao valor anterior revisado ou já ter chegado ao próprio valor proposto. Também são protegidas as URNs nativas, `opt_in_lgpd` quando governa grupos e os campos `pedido_*` usados como snapshot operacional. Se houver divergência, o contato recebe status de auditoria `conflict_skipped` e a carga continua para os demais. Se outra automação já aplicou exatamente o mesmo resultado, o status é `already_satisfied` e não há regravação.
 
-Ao final, o checkpoint avança para o **corte do dry-run**, não para o horário final da aplicação. Assim, tudo que chegou ou mudou depois do snapshot é elegível para a próxima execução incremental, inclusive os contatos que foram isolados por conflito. Uma falha real de POST continua interrompendo a execução e impede o avanço do checkpoint.
+Ao final, o checkpoint avança para o **corte do dry-run**, não para o horário final da aplicação. Assim, tudo que chegou ou mudou depois do snapshot é elegível para a próxima execução incremental, inclusive os contatos que foram isolados por conflito. Uma falha de POST é registrada para nova conferência na próxima incremental; os demais contatos continuam.
 
 ## Google Ads e canal de destino
 
-O NexoFlow 1.0 pode reconhecer um contato como vindo de **Google Ads** quando a evidência do clique chega à Weni em campos/metadados estruturados. São aceitos marcadores explícitos como `gclid`, `gbraid`, `wbraid`, `utm_source=google` com meio pago ou metadados equivalentes de Google Ads. Um URL comum do Google é ignorado. Para evitar falso positivo, um link com `gclid` simplesmente colado pelo cliente no texto livre da conversa também não é usado como prova de origem.
+O NexoFlow 1.5.15 pode reconhecer um contato como vindo de **Google Ads** quando a evidência do clique chega à Weni em campos/metadados estruturados. São aceitos marcadores explícitos como `gclid`, `gbraid`, `wbraid`, `utm_source=google` com meio pago ou metadados equivalentes de Google Ads. Um URL comum do Google é ignorado. Para evitar falso positivo, um link com `gclid` simplesmente colado pelo cliente no texto livre da conversa também não é usado como prova de origem.
 
 O anúncio e o canal continuam separados. Exemplos:
 
@@ -247,6 +261,8 @@ O primeiro anúncio válido é preservado. O último anúncio só é substituíd
 
 ## Regras de idade e maioridade
 
+As regras de maioridade desta seção são da **FarmaLíder**. Pets pode manter idade como informação cadastral, sem exigir nem preencher `maior_de_18_anos`.
+
 - idade explícita, como `Tenho 27 anos`, pode preencher `idade = 27` e `maior_de_18_anos = sim`;
 - idade abaixo de 18 gera `maior_de_18_anos = não`;
 - declaração explícita de maioridade pode atualizar apenas `maior_de_18_anos`;
@@ -254,6 +270,8 @@ O primeiro anúncio válido é preservado. O último anúncio só é substituíd
 - mensagens ambíguas são ignoradas.
 
 ## Regras de LGPD
+
+Na Farma, os valores são ativo/recusado. No Pets, são **Sim/Não** em `opt_in_lgpd`; os grupos Opt-In/Opt-Out LGPD são próprios de cada organização. Marketing Pets usa `opt_in_marketing`, separadamente da LGPD.
 
 - Decisões usam mensagens recebidas, com data válida. Respostas compostas são aceitas quando o sentido está claro; respostas contextuais exigem uma pergunta compatível na janela de 24 horas.
 - Continuar expressamente o atendimento após uma pergunta única de autorização dos dados pode indicar aceite operacional, preservando recusas já registradas. Isso não altera `marketing_opt_in`.
@@ -311,7 +329,7 @@ Regras:
 - `pedido_id` é o primeiro localizador de fallback quando o GET por CPF não puder ser usado;
 - `ultimo_pedido` é o **último localizador**: ele pode vir de outra integração e serve somente para recuperar um ID de pedido que depois será confirmado em `GET pedido/{id}`;
 - `ultimo_pedido` nunca substitui a API como fonte de produtos, valores, status, data ou pagamento; se a FarmaLíder estiver indisponível, os campos `pedido_*` existentes são preservados e não são reconstruídos a partir do snapshot legado;
-- `ultima_compra`, quando o campo existe, avança nas rotinas convencionais somente para pedido confirmado pela FarmaLíder com status efetivo -2, -1, 0, 4, 1 ou 2, sem cancelamento explícito e sem pagamento 0; somente esses pedidos entram nas métricas de venda.
+- FARMA preenche `pedido_data` e o ID textual em `ultimo_pedido` com a referência oficial, incluindo atualização de cancelamento para bloquear campanhas. Somente pedidos validados não cancelados entram nas métricas de venda. Não exige nem escreve `ultima_compra`.
 
 Os campos `pedido_id`, `pedido_data`, `pedido_status`, `pedido_produtos`, `pedido_quantidade_itens`, `pedido_valor_produtos`, `pedido_valor` e `pedido_forma_pagamento` são obrigatórios na Weni. Se qualquer um estiver ausente, o preflight bloqueia a execução antes de qualquer atualização de pedido.
 
@@ -329,7 +347,7 @@ O estado fica em:
 logs\weni_update_state.json
 ```
 
-A rotina usa uma sobreposição de segurança no período consultado e é idempotente: valores idênticos não são regravados. O checkpoint só avança depois que todas as gravações terminam sem erro.
+A rotina usa uma sobreposição de segurança no período consultado e é idempotente: valores idênticos não são regravados. O checkpoint avança após processar os contatos disponíveis; os que falharam ficam na fila de revalidação da próxima incremental, com recuperação do histórico de mensagens quando necessário.
 
 ## Auditoria e logs
 
@@ -359,7 +377,7 @@ Pagamento sem de-para é informativo: cada código aparece em `INFO` uma vez por
 - pedido só atualiza campos de compra com confirmação FarmaLíder;
 - nenhuma escrita acontece antes de `audit_plans`;
 - carga completa aplica exatamente o snapshot congelado revisado pelo operador, sem recalcular todo o histórico;
-- falha de escrita bloqueia o checkpoint;
+- falha isolada de escrita mantém o contato pendente, sem cancelar a carga;
 - nenhuma credencial é incorporada ao executável.
 
 
@@ -369,7 +387,7 @@ O executável/atalho **NexoFlow Weni** usa o ícone exclusivo `assets\NexoFlow_W
 
 ## Uso pelo NexoFlow Terminal
 
-No NexoFlow 1.0, as rotinas desta documentação também podem ser chamadas por comandos amigáveis:
+No NexoFlow 1.5.15, as rotinas desta documentação também podem ser chamadas por comandos amigáveis:
 
 ```text
 nexo weni testar
@@ -389,9 +407,9 @@ nexo api weni campos
 
 As consultas `nexo api` são somente leitura. Consulte `docs/README TERMINAL.md` para a referência completa.
 
-## Recompra FarmaLíder D+25
+## Recompra FarmaLíder D+25 e Pets Líder D+30
 
-Grupo sincronizado com a última compra confirmada entre 0 e 25 dias, remoção depois de 25 dias e por recusa. O envio continua somente no D+25 pela campanha Weni. Execute `nexo weni recompra auditoria`, `dry-run` e `aplicar` com revisão, ou `nexo weni recompra atualizar`. Confira [implementação, configuração e limites da recompra](README%20RECOMPRA.md). A rotina não altera marketing_opt_in, não dispara WhatsApp e não modifica a campanha.
+O grupo Farma mantém compras confirmadas de 0 a 25 dias; o Pets, de 0 a 30 dias. O envio ocorre no D+25/D+30 pela campanha Weni, com `pedido_data` como referência. No Pets, `compra_recente` é o campo de compra confirmada e `opt_in_marketing` usa Sim/Não, sem exigência de maioridade. Execute `nexo weni recompra auditoria`, `dry-run` e `aplicar` com revisão, ou `nexo weni recompra atualizar`. Confira [implementação, configuração e limites da recompra](README%20RECOMPRA.md). A rotina não altera marketing_opt_in, não dispara WhatsApp e não modifica a campanha.
 
 ## NexoFlow Planilha
 
@@ -420,3 +438,13 @@ python app/run_update_weni.py --apply --full --require-review logs/weni_update_r
 ```
 
 Para uma parte, use `--quarter N` e o arquivo `logs/weni_update_review_full_25_parte_N.json` correspondente. Não gere um novo dry-run para retomar uma aplicação parcial sem antes conferir o snapshot e os logs.
+
+## Deduplicação integrada
+
+O relatório do dry-run também apresenta os contatos duplicados propostos para exclusão. A aplicação revalida a propriedade nas APIs, preserva os pedidos reais e as recusas e limpa as fontes do Sheets e do Data Studio. Falhas isoladas não cancelam a carga: os comprovantes permanecem para retomada na próxima incremental. Consulte [Deduplicação na rotina Weni](deduplicacao_weni.md).
+
+## Clientes encontrados na API
+
+Nos dois perfis, a rotina lê a base do segmento e propõe incluir clientes com pedido validado que ainda não tenham vínculo na Weni. A revisão lista as novas inclusões; o apply confere novamente a organização, o cadastro, o pedido e a existência de CPF/telefone antes do POST. Nome e campos disponíveis são preenchidos sem inventar consentimentos, grupos ou canal de venda. CPF inválido sem identidade independente e conflitos ficam pendentes. Resposta incerta na criação exige reconciliação: o programa não repete o POST às cegas.
+
+Os pedidos completos observados nas consultas são registrados privadamente em `logs/privado/` (Farma) ou `logs/PET/privado/` (Pets). Preserve esses diretórios nas atualizações. A execução seguinte do Analytics entrega os pedidos ao Sheets por ID e atualiza o BI, inclusive o vínculo com contatos recém-criados. A Weni conserva o pedido mais recente nos campos; as planilhas conservam os pedidos anteriores observados. Compras não observadas entre duas coletas continuam dependendo do futuro endpoint de pedidos por período.

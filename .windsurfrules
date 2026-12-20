@@ -1,0 +1,6 @@
+# NexoFlow: entrada de compatibilidade Windsurf
+
+Leia AGENTS.md e docs/ai/PROJECT_CONTEXT.md antes de planejar ou alterar o projeto.
+Se a mesma revisão desses arquivos já está no contexto, reutilize a leitura confirmada.
+Este adaptador aponta para a política comum; não replica contratos nem concede permissões.
+Confira regras importadas de outras ferramentas e a versão do cliente em docs/ai/COMPATIBILIDADE.md.

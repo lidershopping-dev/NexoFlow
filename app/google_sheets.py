@@ -15,6 +15,8 @@ from google.auth.exceptions import TransportError as GoogleAuthTransportError
 
 if TYPE_CHECKING:
     from gspread.worksheet import Worksheet
+
+    from sheets_partitions import RolloverManager
 from gspread.exceptions import APIError, SpreadsheetNotFound, WorksheetNotFound
 from gspread.utils import ValueInputOption
 from requests.exceptions import RequestException
@@ -106,6 +108,7 @@ class UpsertResult:
 
 
 class GoogleSheetsStore:
+    _continuity: RolloverManager | None = None
     SCHEMA_CONTROL_KEY = "_schema_fingerprint"
     SCHEMA_HEADERS_CONTROL_KEY = "_schema_headers_layout"
 
@@ -115,6 +118,17 @@ class GoogleSheetsStore:
         *,
         validate_structure: bool = False,
     ):
+        from ds_backend.contract import reject_google_sheets
+        from runtime_profile import segment
+
+        reject_google_sheets()
+        if segment() == "PET":
+            from project_paths import load_private_settings
+
+            if spreadsheet_id != getattr(
+                load_private_settings(), "GOOGLE_SPREADSHEET_ID", ""
+            ):
+                raise ValueError("Dashboard não pertence ao perfil PET.")
         if not GOOGLE_CREDENTIALS_FILE.exists():
             raise FileNotFoundError(
                 f"Credencial Google não encontrada: {GOOGLE_CREDENTIALS_FILE}"
@@ -148,10 +162,373 @@ class GoogleSheetsStore:
         self._hub_id = spreadsheet_id
         self._storage_books: dict[str, Any] = {}
         self._storage_layout: SheetsStorage | None = None
+        self._continuity = None
         self._initialize_structure(validate_structure=validate_structure)
 
     def close(self) -> None:
-        self.client.http_client.session.close()
+        try:
+            if self._continuity is not None:
+                self._continuity.close()
+        finally:
+            self.client.http_client.session.close()
+
+    @classmethod
+    def open_native_readonly(cls, spreadsheet_id: str):
+        """Abre fontes existentes da Meta sem inicializar/migrar abas legadas."""
+        from ds_backend.contract import reject_google_sheets
+        from sheets_storage import configured_storage
+
+        reject_google_sheets()
+        store = cls.__new__(cls)
+        store.client = gspread.service_account(filename=str(GOOGLE_CREDENTIALS_FILE))
+        store.client.set_timeout(
+            (
+                float(GOOGLE_SHEETS_CONNECT_TIMEOUT_SECONDS),
+                float(GOOGLE_SHEETS_READ_TIMEOUT_SECONDS),
+            )
+        )
+        store._hub_id = spreadsheet_id
+        store._headers_cache = {}
+        store._control_values_cache = None
+        store._last_write_started_at = 0.0
+        store._read_requests = store._write_requests = 0
+        store._continuity = None
+        store._storage_books = {}
+        try:
+            store.book = store._read_with_retry(
+                "abrir Dashboard Meta somente leitura",
+                lambda: store.client.open_by_key(spreadsheet_id),
+            )
+            configured = configured_storage(spreadsheet_id)
+            try:
+                mapping = store._read_with_retry(
+                    "localizar mapa de arquivos Meta",
+                    lambda: store.book.worksheet(STORAGE_SHEET),
+                )
+            except WorksheetNotFound:
+                layout = configured
+            else:
+                layout = SheetsStorage.from_values(
+                    store._read_with_retry(
+                        "ler mapa de arquivos Meta", lambda: mapping.get("A1:B5")
+                    ),
+                    spreadsheet_id,
+                )
+                if configured is not None and configured != layout:
+                    raise ValueError(
+                        "Os arquivos Meta divergem da configuração do perfil."
+                    )
+            if layout is None:
+                raise ValueError(
+                    "A integração Meta exige os três arquivos Google já configurados."
+                )
+            store._storage_layout = layout
+            store._storage_books = {layout.dashboard: store.book}
+            for destination in (layout.operations, layout.history):
+                store._storage_books[destination] = store._read_with_retry(
+                    "abrir fonte Meta existente",
+                    lambda destination=destination: store.client.open_by_key(
+                        destination
+                    ),
+                )
+            from sheets_continuation import INDEX_TITLE
+            from sheets_partitions import RolloverManager
+
+            try:
+                index_sheet = store._read_with_retry(
+                    "localizar índice de continuações Meta",
+                    lambda: store.book.worksheet(INDEX_TITLE),
+                )
+            except WorksheetNotFound:
+                index_sheet = None
+            store._continuity = RolloverManager.attach(store, index_sheet)
+            store.native_meta_context()
+            return store
+        except Exception:
+            store.close()
+            raise
+
+    def native_meta_context(self):
+        """Revalida o roteamento autorizado antes de tocar nas novas abas."""
+        from runtime_profile import segment, validate_sheet_destinations
+        from sheets_storage import configured_storage
+
+        layout = self._storage_layout
+        if (
+            layout is None
+            or len({layout.dashboard, layout.operations, layout.history}) != 3
+        ):
+            raise ValueError("Meta exige Dashboard, Operação e Histórico separados.")
+        if self._hub_id != layout.dashboard or self.book.id != layout.dashboard:
+            raise ValueError("Dashboard Meta divergente da fonte autorizada.")
+        if any(
+            self._storage_books.get(book_id) is None
+            or self._storage_books[book_id].id != book_id
+            for book_id in (layout.dashboard, layout.operations, layout.history)
+        ):
+            raise ValueError("Fonte Meta não corresponde ao mapa de arquivos.")
+        validate_sheet_destinations(layout.dashboard, layout.operations, layout.history)
+        configured = configured_storage(self._hub_id)
+        if configured is not None and configured != layout:
+            raise ValueError("Os destinos Meta mudaram na configuração local.")
+        try:
+            mapping = self._read_with_retry(
+                "revalidar mapa de arquivos",
+                lambda: self.book.worksheet(STORAGE_SHEET),
+            )
+        except WorksheetNotFound:
+            if configured is None:
+                raise ValueError(
+                    "Mapa Meta ausente e sem destinos locais autorizados."
+                ) from None
+        else:
+            current = SheetsStorage.from_values(
+                self._read_with_retry(
+                    "conferir mapa de arquivos", lambda: mapping.get("A1:B5")
+                ),
+                self._hub_id,
+            )
+            if current != layout:
+                raise ValueError(
+                    "O mapa de arquivos mudou após abrir a integração Meta."
+                )
+        return {
+            "segment": segment(),
+            "dashboard": layout.dashboard,
+            "operations": layout.operations,
+            "history": layout.history,
+        }
+
+    @staticmethod
+    def _native_meta_headers(title, headers):
+        from meta_ads_model import SCHEMAS
+
+        if title not in SCHEMAS or headers != SCHEMAS[title]:
+            raise ValueError("A integração nativa não pode modificar uma aba legada.")
+
+    def native_meta_read(self, title, headers):
+        self._native_meta_headers(title, headers)
+        layout = self._storage_layout
+        if layout is None:
+            raise ValueError("Fontes Meta não configuradas.")
+        book_id = layout.destination(title)
+        book = self._storage_books[book_id]
+        try:
+            ws = self._read_with_retry(
+                f"localizar aba nativa {title}", lambda: book.worksheet(title)
+            )
+        except WorksheetNotFound:
+            return {
+                "exists": False,
+                "book_id": book_id,
+                "worksheet_id": None,
+                "values": [],
+            }
+        values = self._read_with_retry(
+            f"ler aba nativa {title}",
+            # Uma fórmula como ="" é conteúdo físico, mesmo sem valor visível.
+            # O snapshot precisa preservá-la e impedir adoção como aba vazia.
+            lambda: ws.get_all_values(value_render_option="FORMULA"),
+        )
+        return {
+            "exists": True,
+            "book_id": book_id,
+            "worksheet_id": ws.id,
+            "values": values,
+        }
+
+    def native_meta_inputs(self):
+        """Lê contatos/pedidos/itens existentes e suas continuações, sem criá-los."""
+        self.native_meta_context()
+        records = {}
+        for name, title in (
+            ("contacts", SHEET_BASE_CONTATOS),
+            ("orders", SHEET_PEDIDOS),
+            ("items", SHEET_ITENS_PEDIDOS),
+        ):
+            if self._continuity is not None and self._continuity.index.table_parts(
+                title
+            ):
+                ws = self._continuity.worksheet(
+                    self._continuity.index.table_parts(title)[0]
+                )
+            else:
+                ws = self._read_with_retry(
+                    f"localizar fonte existente {title}",
+                    lambda title=title: self._book_for_title(title).worksheet(title),
+                )
+            values = self._read_with_retry(
+                f"ler fonte de atribuição Meta {title}",
+                lambda ws=ws: self._table_values(ws),
+            )
+            values = self._validated_table_values(values, title)
+            records[name] = self._values_to_records(values)
+        return records
+
+    def native_meta_upsert_chunk(self, title, headers, records, *, expected_snapshot):
+        from meta_ads_sheets import native_values_empty
+
+        self._native_meta_headers(title, headers)
+        self.native_meta_context()
+        current = self.native_meta_read(title, headers)
+        if current != expected_snapshot:
+            raise ValueError(
+                "A aba Meta mudou após a conferência; nenhuma gravação deste lote."
+            )
+        layout = self._storage_layout
+        if layout is None:
+            raise ValueError("Fontes Meta não configuradas.")
+        book = self._storage_books[layout.destination(title)]
+        if not current["exists"]:
+            creation_attempted = False
+
+            def create_missing():
+                nonlocal creation_attempted
+                self.native_meta_context()
+                observed = self.native_meta_read(title, headers)
+                if observed != expected_snapshot:
+                    # Uma resposta perdida pode ter criado a aba. A retomada
+                    # desta tentativa aceita somente a mesma aba ainda vazia.
+                    if (
+                        not creation_attempted
+                        or observed.get("book_id") != expected_snapshot["book_id"]
+                        or not observed.get("exists")
+                        or not native_values_empty(observed.get("values"))
+                    ):
+                        raise ValueError("A fonte Meta mudou antes da criação.")
+                    return book.worksheet(title)
+                creation_attempted = True
+                return book.add_worksheet(
+                    title=title, rows=max(1000, len(records) + 1), cols=len(headers)
+                )
+
+            ws = self._write_with_retry(
+                f"criar aba nativa {title}",
+                create_missing,
+            )
+            current = self.native_meta_read(title, headers)
+            if (
+                not current.get("exists")
+                or current.get("worksheet_id") != ws.id
+                or current.get("book_id") != expected_snapshot["book_id"]
+                or not native_values_empty(current.get("values"))
+            ):
+                raise ValueError("A aba Meta mudou durante a criação.")
+        else:
+            ws = self._read_with_retry(
+                f"reabrir aba nativa {title}", lambda: book.worksheet(title)
+            )
+            if ws.id != current.get("worksheet_id"):
+                raise ValueError("A aba Meta foi substituída antes da gravação.")
+        if native_values_empty(current["values"]):
+            empty_snapshot = current
+            header_attempted = False
+
+            def initialize_empty():
+                nonlocal header_attempted, ws
+                self.native_meta_context()
+                observed = self.native_meta_read(title, headers)
+                if observed != empty_snapshot:
+                    if (
+                        header_attempted
+                        and observed.get("book_id") == empty_snapshot["book_id"]
+                        and observed.get("worksheet_id") == ws.id
+                        and observed.get("values")
+                        and observed["values"][0] == headers
+                        and native_values_empty(observed["values"][1:])
+                    ):
+                        return None
+                    raise ValueError("A aba Meta vazia mudou antes do cabeçalho.")
+                ws = self._read_with_retry(
+                    f"conferir grade nativa {title}", lambda: book.worksheet(title)
+                )
+                if ws.id != empty_snapshot["worksheet_id"]:
+                    raise ValueError("A aba Meta foi substituída antes do cabeçalho.")
+                required_rows = 1 if ws.row_count < 1 else None
+                required_cols = len(headers) if ws.col_count < len(headers) else None
+                if required_rows is not None or required_cols is not None:
+                    # Abas criadas manualmente costumam ter só 26 colunas.
+                    # Ampliar a grade não altera conteúdo nem reduz dimensões.
+                    ws.resize(rows=required_rows, cols=required_cols)
+                    self.native_meta_context()
+                    if self.native_meta_read(title, headers) != empty_snapshot:
+                        raise ValueError("A aba Meta mudou ao ampliar a grade.")
+                header_attempted = True
+                return ws.update(
+                    range_name=f"A1:{column_letter(len(headers))}1",
+                    values=[headers],
+                    value_input_option="RAW",
+                )
+
+            self._write_with_retry(f"cabeçalho nativo {title}", initialize_empty)
+            current = self.native_meta_read(title, headers)
+            if (
+                current.get("book_id") != empty_snapshot["book_id"]
+                or current.get("worksheet_id") != ws.id
+                or not current.get("values")
+                or current["values"][0] != headers
+                or not native_values_empty(current["values"][1:])
+            ):
+                raise ValueError("Cabeçalho Meta sem confirmação após a criação.")
+            current = dict(current, values=[headers])
+        elif current["values"][0] != headers:
+            raise ValueError("Schema Meta divergente; migração automática bloqueada.")
+        return self._upsert_records_detailed(
+            ws,
+            records,
+            headers[0],
+            existing_values=current["values"],
+            ignore_compare_fields={"atualizado_em"},
+            value_input_option="RAW",
+            preserve_types=True,
+            _physical=True,
+        )
+
+    def native_meta_confirm(self, title, headers, records, *, expected_snapshot):
+        """Confirma só o cabeçalho e as posições das chaves enviadas neste lote."""
+        from meta_ads_sheets import native_values_empty
+
+        self._native_meta_headers(title, headers)
+        values = expected_snapshot.get("values", [])
+        if native_values_empty(values):
+            values = []
+        positions = {
+            str(row[0]): number
+            for number, row in enumerate(values[1:], 2)
+            if row and str(row[0])
+        }
+        next_row = max(2, len(values) + 1)
+        for row in records:
+            if row[headers[0]] not in positions:
+                positions[row[headers[0]]] = next_row
+                next_row += 1
+        last_col = column_letter(len(headers))
+        ranges = [f"A1:{last_col}1"] + [
+            f"A{positions[row[headers[0]]]}:{last_col}{positions[row[headers[0]]]}"
+            for row in records
+        ]
+        ws = self._read_with_retry(
+            f"localizar confirmação Meta {title}",
+            lambda: self._book_for_title(title).worksheet(title),
+        )
+        batches = self._read_with_retry(
+            f"confirmar chaves Meta {title}",
+            lambda: ws.batch_get(ranges, value_render_option="UNFORMATTED_VALUE"),
+        )
+        if (
+            not batches
+            or not batches[0]
+            or batches[0][0] != headers
+            or len(batches) != len(ranges)
+        ):
+            raise ValueError("Cabeçalho ou posições Meta mudaram antes da confirmação.")
+        confirmed = []
+        for batch in batches[1:]:
+            if len(batch) != 1:
+                raise ValueError("Registro Meta ausente na confirmação.")
+            values = list(batch[0]) + [""] * (len(headers) - len(batch[0]))
+            confirmed.append(dict(zip(headers, values, strict=False)))
+        return confirmed
 
     @staticmethod
     def _schema_map() -> dict[str, list[str]]:
@@ -173,6 +550,21 @@ class GoogleSheetsStore:
             SHEET_BI_STATUS: BI_STATUS_COLUMNS,
             SHEET_CONTROLE: CONTROL_COLUMNS,
             **LOOKER_SCHEMAS,
+        }
+
+    @classmethod
+    def bi_schemas(cls):
+        from delivery_tickets import DELIVERY_ORDER_COLUMNS
+        from order_history_sheets import SCHEMAS as HISTORY_SCHEMAS
+
+        return {
+            **{
+                title: headers
+                for title, headers in cls._schema_map().items()
+                if title.startswith("BI_")
+            },
+            "BI_Delivery_Pedidos": DELIVERY_ORDER_COLUMNS,
+            **HISTORY_SCHEMAS,
         }
 
     @classmethod
@@ -229,15 +621,46 @@ class GoogleSheetsStore:
             "listar abas da planilha",
             self.book.worksheets,
         )
+        from sheets_continuation import INDEX_TITLE
+
+        continuation_sheet = next(
+            (ws for ws in worksheets if ws.title == INDEX_TITLE), None
+        )
         storage_sheet = next(
             (ws for ws in worksheets if ws.title == STORAGE_SHEET), None
         )
-        if storage_sheet is not None:
-            values = self._read_with_retry(
-                "ler configuração dos arquivos Google Sheets",
-                lambda: storage_sheet.get("A1:B5"),
+        from sheets_storage import configured_storage
+
+        configured = configured_storage(getattr(self, "_hub_id", ""))
+        if storage_sheet is None and configured is None:
+            from runtime_profile import segment
+
+            if segment() == "PET":
+                raise ValueError(
+                    "Configure os três IDs PET ou o mapa NexoFlow_Arquivos antes da carga."
+                )
+        if storage_sheet is not None or configured is not None:
+            layout = (
+                SheetsStorage.from_values(
+                    self._read_with_retry(
+                        "ler configuração dos arquivos Google Sheets",
+                        lambda: storage_sheet.get("A1:B5"),
+                    ),
+                    self._hub_id,
+                )
+                if storage_sheet is not None
+                else configured
             )
-            layout = SheetsStorage.from_values(values, self._hub_id)
+            assert layout is not None
+            if configured is not None and configured != layout:
+                raise ValueError(
+                    "Os IDs locais divergem do mapa NexoFlow_Arquivos. Nenhuma gravação autorizada."
+                )
+            from runtime_profile import validate_sheet_destinations
+
+            validate_sheet_destinations(
+                layout.dashboard, layout.operations, layout.history
+            )
             books = {layout.dashboard: self.book}
             for role, book_id in (
                 ("operação", layout.operations),
@@ -266,6 +689,14 @@ class GoogleSheetsStore:
                 "Google Sheets: operação, histórico e dashboard em arquivos separados."
             )
         sheets_by_title = {ws.title: ws for ws in worksheets}
+        self._known_sheets = sheets_by_title
+        from sheets_partitions import RolloverManager
+
+        self._continuity = RolloverManager.attach(self, continuation_sheet)
+        if self._continuity is not None:
+            for part in self._continuity.index.parts.values():
+                if part.number == 0:
+                    sheets_by_title[part.title] = self._continuity.worksheet(part)
         if storage_sheet is not None:
             required_data = {
                 SHEET_BASE_CONTATOS,
@@ -281,7 +712,6 @@ class GoogleSheetsStore:
                     + ", ".join(missing)
                     + ". Confira a migração; nenhuma estrutura vazia foi criada."
                 )
-        self._known_sheets = sheets_by_title
         expected = self.schema_fingerprint()
         stored = ""
 
@@ -410,6 +840,7 @@ class GoogleSheetsStore:
                         )
                     return result
                 except APIError as exc:
+                    vars(exc)["nexoflow_operation"] = description
                     elapsed = time.monotonic() - attempt_started
                     status = self._api_status_code(exc)
                     if not self._retryable_status(status) or attempt >= attempts:
@@ -417,7 +848,11 @@ class GoogleSheetsStore:
 
                     retry_after = self._retry_after_seconds(exc)
                     if status == 429:
-                        wait = retry_after if retry_after is not None else 5.0
+                        wait = (
+                            retry_after
+                            if retry_after is not None
+                            else min(5.0 * 2 ** (attempt - 1), 65.0)
+                        )
                     else:
                         wait = (
                             retry_after
@@ -446,7 +881,8 @@ class GoogleSheetsStore:
                         raise
 
                     refresh_network_route(
-                        reason=f"falha recuperável no Google Sheets ({description})"
+                        reason=f"falha recuperável no Google Sheets ({description})",
+                        attempt=attempt if failure.phase != "resposta" else 1,
                     )
                     wait = min(2**attempt, 30)
                     logging.warning(
@@ -526,18 +962,30 @@ class GoogleSheetsStore:
         }
 
     def _write_with_retry(self, description: str, func):
+        from sheets_continuation import ContinuationError
+
         """Executa escrita com retry de rede/autenticação, 429 e erros 5xx."""
         with request_progress("Google Sheets: " + description):
             attempts = max(1, int(GOOGLE_SHEETS_WRITE_MAX_RETRIES))
 
             for attempt in range(1, attempts + 1):
                 self._wait_before_write()
+                if self._continuity is not None:
+                    self._continuity.require()
 
                 try:
                     self._write_requests = getattr(self, "_write_requests", 0) + 1
                     return func()
                 except APIError as exc:
+                    vars(exc)["nexoflow_operation"] = description
                     status = self._api_status_code(exc)
+                    if self._continuity is not None and (
+                        (status is not None and status >= 500) or status in (408, 499)
+                    ):
+                        self._continuity.lease.note_uncertain()
+                        raise ContinuationError(
+                            "O Google Sheets não confirmou uma gravação. Aguarde até 5 minutos e retome a carga para conferir o resultado."
+                        ) from None
                     if not self._retryable_status(status) or attempt >= attempts:
                         raise
 
@@ -566,12 +1014,18 @@ class GoogleSheetsStore:
                     )
                     time.sleep(wait)
                 except (RequestException, GoogleAuthTransportError) as exc:
+                    if self._continuity is not None:
+                        self._continuity.lease.note_uncertain()
+                        raise ContinuationError(
+                            "O Google Sheets não confirmou uma gravação. Aguarde até 5 minutos e retome a carga para conferir o resultado."
+                        ) from None
                     failure = classify_network_failure(exc)
                     if not failure.retryable or attempt >= attempts:
                         raise
 
                     refresh_network_route(
-                        reason=f"falha recuperável na escrita Google Sheets ({description})"
+                        reason=f"falha recuperável na escrita Google Sheets ({description})",
+                        attempt=attempt if failure.phase != "resposta" else 1,
                     )
                     wait = min(2**attempt, 30)
                     logging.warning(
@@ -613,7 +1067,16 @@ class GoogleSheetsStore:
             headers.pop()
         return headers
 
+    def _table_values(self, ws):
+        if self._continuity is not None:
+            return self._continuity.read(ws)
+        return ws.get_all_values()
+
     def _book_for_title(self, title: str):
+        if self._continuity is not None:
+            parts = self._continuity.index.table_parts(title)
+            if parts:
+                return self._continuity._book(parts[0].book_id)
         layout = getattr(self, "_storage_layout", None)
         if layout is None:
             return self.book
@@ -638,14 +1101,17 @@ class GoogleSheetsStore:
                     lambda title=title: self._book_for_title(title).worksheet(title),
                 )
             except WorksheetNotFound:
-                ws = self._write_with_retry(
-                    f"criação da aba {title}",
-                    lambda: self._book_for_title(title).add_worksheet(
-                        title=title,
-                        rows=rows,
-                        cols=max(len(headers), 5),
-                    ),
-                )
+                if self._continuity is not None:
+                    ws = self._continuity.create_anchor(title, headers)
+                else:
+                    ws = self._write_with_retry(
+                        f"criação da aba {title}",
+                        lambda: self._book_for_title(title).add_worksheet(
+                            title=title,
+                            rows=rows,
+                            cols=max(len(headers), 5),
+                        ),
+                    )
                 created = True
 
         current = self._read_header_bounded(
@@ -688,7 +1154,7 @@ class GoogleSheetsStore:
 
         # Evita uma escrita de freeze em toda execução. Só formata quando
         # a aba é criada ou realmente teve a estrutura alterada.
-        if created or structure_changed:
+        if (created or structure_changed) and ws.row_count > 1:
             self._write_with_retry(
                 f"freeze do cabeçalho em {title}",
                 lambda: ws.freeze(rows=1),
@@ -799,7 +1265,7 @@ class GoogleSheetsStore:
         logging.info("Google Sheets: pré-carregando Base_Contatos completa...")
         values = self._read_with_retry(
             "ler Base_Contatos",
-            self.base.get_all_values,
+            lambda: self._table_values(self.base),
         )
         records = self._values_to_records(values)
         uuids = {
@@ -827,6 +1293,8 @@ class GoogleSheetsStore:
         )
         if "contact_uuid" not in headers:
             raise RuntimeError("A aba Base_Contatos não possui a coluna contact_uuid.")
+        if self._continuity is not None:
+            return self.load_base_snapshot()[2]
         column = headers.index("contact_uuid") + 1
         values = self._read_with_retry(
             "ler UUIDs da Base_Contatos",
@@ -837,21 +1305,21 @@ class GoogleSheetsStore:
     def load_order_records(self) -> list[dict[str, str]]:
         values = self._read_with_retry(
             "ler Pedidos_FarmaLider",
-            self.orders.get_all_values,
+            lambda: self._table_values(self.orders),
         )
         return self._values_to_records(values)
 
     def load_order_item_records(self) -> list[dict[str, str]]:
         values = self._read_with_retry(
             "ler Itens_Pedidos_FarmaLider",
-            self.order_items.get_all_values,
+            lambda: self._table_values(self.order_items),
         )
         return self._values_to_records(values)
 
     def sales_metric_row_count(self) -> int:
         values = self._read_with_retry(
             "ler Metricas_Vendas",
-            self.sales_metrics.get_all_values,
+            lambda: self._table_values(self.sales_metrics),
         )
         return max(0, len(values) - 1)
 
@@ -964,20 +1432,21 @@ class GoogleSheetsStore:
 
         return self._write_with_retry(f"gravar novas linhas em {ws.title}", write)
 
-    def _append_history_batch(self, batch, *, start_row=None):
+    def _append_history_batch(self, batch, *, start_row=None, _worksheet=None):
+        ws = self.history if _worksheet is None else _worksheet
         if not batch:
             return None
         if start_row is None:
             values = self._read_with_retry(
-                "localizar novas linhas do histórico", self.history.get_all_values
+                "localizar novas linhas do histórico", ws.get_all_values
             )
             start_row = max(2, len(values) + 1)
-        self._reserve_table_rows(self.history, start_row + len(batch) - 1)
+        self._reserve_table_rows(ws, start_row + len(batch) - 1)
         width = max(map(len, batch))
         cell_range = f"A{start_row}:{column_letter(width)}{start_row + len(batch) - 1}"
         return self._write_with_retry(
             "gravar novas linhas em Historico_Alteracoes",
-            lambda: self.history.update(
+            lambda: ws.update(
                 range_name=cell_range,
                 values=copy.deepcopy(batch),
                 value_input_option=ValueInputOption.raw,
@@ -1018,6 +1487,7 @@ class GoogleSheetsStore:
         ignore_compare_fields: set[str] | None = None,
         value_input_option: str = "RAW",
         preserve_types: bool = False,
+        _physical: bool = False,
     ) -> UpsertResult:
         # Consolida a carga antes de agendar writes: duas entradas da mesma
         # chave não podem atualizar uma linha futura ainda aguardando append.
@@ -1035,6 +1505,15 @@ class GoogleSheetsStore:
                 len(unique_records),
             )
         records = list(unique_records.values())
+        if not _physical and self._continuity is not None:
+            return self._continuity.upsert(
+                ws,
+                records,
+                key_name,
+                ignore_compare_fields=ignore_compare_fields,
+                value_input_option=value_input_option,
+                preserve_types=preserve_types,
+            )
         if existing_values is None:
             logging.info(
                 "Google Sheets: %s - lendo base atual para comparar %s registro(s)...",
@@ -1312,12 +1791,21 @@ class GoogleSheetsStore:
             ranges = [f"A{index + 2}:{last_col}{index + 2}" for index in stale_indexes]
             # Limpar valores de linhas específicas é idempotente e não desloca
             # os demais pedidos, inclusive quando há retry da requisição.
-            for start in range(0, len(ranges), 100):
-                batch = ranges[start : start + 100]
-                self._write_with_retry(
-                    "reconciliar itens removidos dos pedidos atualizados",
-                    lambda batch=batch: self.order_items.batch_clear(batch),
+            if self._continuity is not None:
+                keys = {
+                    str(result.final_records[index].get("item_chave") or "")
+                    for index in stale_indexes
+                }
+                self._clear_scope_records(
+                    self.order_items, result.final_records, "item_chave", keys
                 )
+            else:
+                for start in range(0, len(ranges), 100):
+                    batch = ranges[start : start + 100]
+                    self._write_with_retry(
+                        "reconciliar itens removidos dos pedidos atualizados",
+                        lambda batch=batch: self.order_items.batch_clear(batch),
+                    )
             stale = set(stale_indexes)
             result.final_records = [
                 record
@@ -1375,6 +1863,10 @@ class GoogleSheetsStore:
             record.update(contact)
             rows.append([record.get(header, "") for header in headers])
 
+        if self._continuity is not None:
+            self._continuity.append_history(self.history, rows)
+            return
+
         batches = self._adaptive_batches(
             rows,
             max_items=GOOGLE_SHEETS_APPEND_BATCH_SIZE,
@@ -1422,7 +1914,12 @@ class GoogleSheetsStore:
         *,
         value_input_option: str = "RAW",
         force: bool = False,
+        _physical: bool = False,
     ) -> bool:
+        if not _physical and self._continuity is not None:
+            return self._continuity.replace(
+                ws, headers, rows, value_input_option=value_input_option, force=force
+            )
         data = [headers] + rows
         current = self._read_with_retry(
             f"ler {ws.title} antes de substituir tabela",
@@ -1508,8 +2005,11 @@ class GoogleSheetsStore:
         return typed
 
     def _format_bi_columns(
-        self, ws, headers: list[str], *, text_columns: set[str]
+        self, ws, headers: list[str], *, text_columns: set[str], _physical: bool = False
     ) -> None:
+        if not _physical and self._continuity is not None:
+            self._continuity.format(ws, headers, text_columns)
+            return
         formats = []
         for index, header in enumerate(headers, 1):
             if header in text_columns:
@@ -1542,6 +2042,15 @@ class GoogleSheetsStore:
         # interpretou como yyyy.mm; preservar as linhas históricas da base.
         revision = "_bi_numeric_revision"
         if self.get_control(revision) != "2":
+            if (
+                self._continuity is not None
+                and len(self._continuity.index.table_parts(self.bi_summary.title)) > 1
+            ):
+                from sheets_continuation import ContinuationError
+
+                raise ContinuationError(
+                    "Migração numérica antiga pendente em tabela distribuída. Preserve as continuações para revisão."
+                )
             old = self._read_with_retry(
                 "migrar números de BI_Resumo_Diario", self.bi_summary.get_all_values
             )
@@ -1646,7 +2155,9 @@ class GoogleSheetsStore:
             )
         self._write_with_retry(
             "migração financeira atômica em BI_Resumo_Diario",
-            lambda: self.book.batch_update(copy.deepcopy({"requests": requests})),
+            lambda: self._book_for_title(ws.title).batch_update(
+                copy.deepcopy({"requests": requests})
+            ),
         )
 
     def upsert_bi_summary(self, record: dict[str, Any]) -> UpsertResult:
@@ -1775,7 +2286,9 @@ class GoogleSheetsStore:
             "Tickets_Delivery_Weni", TICKET_COLUMNS, existing_sheets=known
         )
         tickets = self._values_to_records(
-            self._read_with_retry("ler tickets Delivery", tickets_ws.get_all_values)
+            self._read_with_retry(
+                "ler tickets Delivery", lambda: self._table_values(tickets_ws)
+            )
         )
         records = build_delivery_order_records(
             tickets,
@@ -1785,7 +2298,7 @@ class GoogleSheetsStore:
         ws = self._get_or_create_sheet(
             "BI_Delivery_Pedidos", DELIVERY_ORDER_COLUMNS, existing_sheets=known
         )
-        # A numeric sale flag and order value become numeric cells; ISO dates remain stable for Looker parsing.
+        # A numeric sale flag and order value become numeric cells; ISO dates remain stable for Data Studio parsing.
         rows = [
             [record.get(column, "") for column in DELIVERY_ORDER_COLUMNS]
             for record in records
@@ -1874,6 +2387,12 @@ class GoogleSheetsStore:
         )
 
     def existing_event_ids(self) -> set[str]:
+        if self._continuity is not None:
+            return {
+                str(row[0])
+                for row in self._table_values(self.events)[1:]
+                if row and row[0]
+            }
         values = self._read_with_retry(
             "ler IDs de Eventos_Anuncios",
             lambda: self.events.col_values(1),
@@ -1881,9 +2400,29 @@ class GoogleSheetsStore:
         return set(values[1:]) if len(values) > 1 else set()
 
     def _clear_scope_records(
-        self, ws, records: list[dict[str, Any]], key_name: str, keys: set[str]
+        self,
+        ws,
+        records: list[dict[str, Any]],
+        key_name: str,
+        keys: set[str],
+        *,
+        _physical=False,
     ) -> None:
         if not keys:
+            return
+        if not _physical and self._continuity is not None:
+            self._continuity.require()
+            snapshots = self._continuity.snapshots(ws, refresh=True)
+            self._continuity._begin(ws.title)
+            for snapshot in snapshots:
+                self._clear_scope_records(
+                    snapshot.worksheet,
+                    self._values_to_records(snapshot.values),
+                    key_name,
+                    keys,
+                    _physical=True,
+                )
+            self._continuity.finish(ws)
             return
         headers = getattr(self, "_headers_cache", {}).get(ws.title)
         if headers is None:
@@ -1913,9 +2452,31 @@ class GoogleSheetsStore:
                 progress.advance(len(batch))
 
     def _sanitize_scope_rows(
-        self, ws, sanitizer, *, values=None, value_input_option=ValueInputOption.raw
+        self,
+        ws,
+        sanitizer,
+        *,
+        values=None,
+        value_input_option=ValueInputOption.raw,
+        _physical=False,
     ) -> int:
         """Atualiza somente linhas alteradas, preservando posições e colunas."""
+        if not _physical and self._continuity is not None:
+            self._continuity.require()
+            snapshots = self._continuity.snapshots(ws, refresh=True)
+            self._continuity._begin(ws.title)
+            count = sum(
+                self._sanitize_scope_rows(
+                    snapshot.worksheet,
+                    sanitizer,
+                    values=snapshot.values,
+                    value_input_option=value_input_option,
+                    _physical=True,
+                )
+                for snapshot in snapshots
+            )
+            self._continuity.finish(ws)
+            return count
         if values is None:
             values = self._read_with_retry(
                 f"ler {ws.title} para saneamento da farmácia", ws.get_all_values
@@ -1968,11 +2529,11 @@ class GoogleSheetsStore:
         """Corrige snapshots antigos de vendas preservando dados de contatos."""
         summary_values = self._read_with_retry(
             "ler snapshots de resumo para recorte da farmácia",
-            self.bi_summary.get_all_values,
+            lambda: self._table_values(self.bi_summary),
         )
         conversion_values = self._read_with_retry(
             "ler snapshots de conversão para recorte da farmácia",
-            self.bi_conversion.get_all_values,
+            lambda: self._table_values(self.bi_conversion),
         )
         summaries, conversions = recalculate_scope_snapshots(
             self._values_to_records(summary_values),
@@ -2121,4 +2682,4 @@ class GoogleSheetsStore:
         return order_result, item_result
 
 
-# NexoFlow 1.0
+# NexoFlow 1.5.13

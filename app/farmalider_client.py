@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from typing import Any, cast
+from urllib.parse import urlsplit
 
 import requests
 
@@ -21,6 +22,8 @@ from config import (
     FARMALIDER_429_COOLDOWN_SECONDS,
     FARMALIDER_CIRCUIT_MIN_5XX,
     FARMALIDER_CIRCUIT_MIN_DISTINCT_QUERIES,
+    FARMALIDER_CONNECT_TIMEOUT_SECONDS,
+    FARMALIDER_DIRECTORY_TIMEOUT_SECONDS,
     FARMALIDER_MAX_ADAPTIVE_DELAY_SECONDS,
     FARMALIDER_MAX_RETRIES,
     FARMALIDER_MAX_WORKERS,
@@ -34,10 +37,38 @@ from config import (
 )
 from network_diagnostics import classify_network_failure
 from private_diagnostics import append_private_failure
+from versioning import CURRENT_VERSION
 
 
 class FarmaliderError(RuntimeError):
     """Erro base da integração FarmaLíder."""
+
+
+class FarmaliderLookupError(FarmaliderError):
+    """Resposta recebida, mas sem cadastro utilizável para o segmento atual."""
+
+    CODES = frozenset(
+        {
+            "CPF_FORA_SEGMENTO_API",
+            "PEDIDO_SEGMENTO_INVALIDO_API",
+            "ERRO_SEGMENTO_NAO_CONFIRMADO_API",
+            "ERRO_RESPOSTA_CLIENTE_API",
+            "ERRO_JSON_CLIENTE_API",
+            "ERRO_BASE_GERAL_INCOMPLETA",
+            "CPF_NAO_CONFIRMADO_BASE_GERAL",
+            "PEDIDO_NAO_CONFIRMADO_BASE_GERAL",
+        }
+    )
+
+    def __init__(self, code):
+        # Resposta recebida, mas pedido sem segmento comprovado: rejeição final,
+        # não falha de transporte nem motivo para repetir a carga inteira.
+        if code == "ERRO_SEGMENTO_NAO_CONFIRMADO_API":
+            code = "PEDIDO_SEGMENTO_INVALIDO_API"
+        if code not in self.CODES:
+            raise ValueError("Diagnóstico de cadastro desconhecido.")
+        super().__init__(code)
+        self.code = code
 
 
 class FarmaliderBadRequestError(FarmaliderError):
@@ -68,9 +99,22 @@ class FarmaliderClient:
     HTTP 429 são compartilhados globalmente entre todas elas.
     """
 
+    def __new__(cls, *args, **kwargs):
+        from runtime_profile import segment
+
+        if cls is FarmaliderClient and segment() == "PET":
+            from recompra_profiles import PetRecompraClient
+
+            return object.__new__(PetRecompraClient)
+        return object.__new__(cls)
+
     def __init__(self, token: str, use_hml: bool = False) -> None:
         self.token = str(token or "").strip()
-        self.use_hml = bool(use_hml)
+        self.use_hml = False
+        if use_hml:
+            logging.warning(
+                "FarmaLíder: configuração HML antiga ignorada; usando produção."
+            )
 
         if not self.token:
             raise ValueError("Token da FarmaLíder API não informado.")
@@ -82,7 +126,16 @@ class FarmaliderClient:
         self._diagnostic_execution_id = secrets.token_hex(8)
         self._private_diagnostic_lock = threading.Lock()
         self._private_recorded_refs: set[str] = set()
+        self._lookup_diagnostics: dict[str, int] = {}
+        self._segment_rejection_details: dict[str, int] = {}
 
+        self.customer_directory = None
+        self._directory_attempted = False
+        self._directory_lock = threading.Lock()
+        self._execution_cache = None
+        self._directory_hits = 0
+        self._directory_cpf_hits = 0
+        self._directory_order_hits = 0
         self._thread_local = threading.local()
         self._sessions: list[requests.Session] = []
         self._sessions_lock = threading.Lock()
@@ -118,6 +171,7 @@ class FarmaliderClient:
         self._total_response_seconds = 0.0
         self._max_response_seconds = 0.0
         self._slow_requests = 0
+        self._endpoint_timings = {}
         self._response_times_seconds: list[float] = []
         self._status_counts: dict[int, int] = {}
 
@@ -126,7 +180,7 @@ class FarmaliderClient:
         session.headers.update(
             {
                 "Accept": "application/json",
-                "User-Agent": "GrupoLider-NexoFlow/1.0",
+                "User-Agent": f"GrupoLider-NexoFlow/{CURRENT_VERSION}",
             }
         )
         # Segurança: estes endpoints não usam Authorization/Bearer.
@@ -164,12 +218,12 @@ class FarmaliderClient:
         )
         return True
 
-    def _refresh_network_route(self, *, reason: str) -> bool:
+    def _refresh_network_route(self, *, reason: str, attempt: int = 1) -> bool:
         """Redetecta direta/proxy e atualiza a URL FarmaLíder sem reiniciar a carga."""
         from proxy_config import refresh_network_route
 
         previous_base_url = self.base_url
-        result = refresh_network_route(reason=reason)
+        result = refresh_network_route(reason=reason, attempt=attempt)
         self._sync_base_url_from_environment()
         changed = result.changed or self.base_url != previous_base_url
         if changed:
@@ -178,6 +232,25 @@ class FarmaliderClient:
                 "rota com proxy" if result.current_active else "rota direta",
             )
         return changed
+
+    def _request_route(self, path: str) -> tuple[str, dict[str, str]]:
+        from proxy_config import snapshot_request_route
+
+        def current_url() -> str:
+            self._sync_base_url_from_environment()
+            # Não reutilize o atributo compartilhado para escolher o destino:
+            # outro worker pode sincronizá-lo durante uma redetecção.
+            return f"{farmalider_api_base_url().rstrip('/')}{path}"
+
+        return snapshot_request_route(current_url)
+
+    @staticmethod
+    def _route_summary(url: str, proxies: dict[str, str]) -> str:
+        destination = urlsplit(url)
+        port = destination.port or (443 if destination.scheme == "https" else 80)
+        route = "proxy" if proxies.get("https") or proxies.get("all") else "direta"
+        # Somente autoridade pública, sem caminho/CPF/token ou URL do proxy.
+        return f"Destino={destination.hostname}:{port}; rota={route}."
 
     def close(self) -> None:
         with self._request_gate:
@@ -188,6 +261,28 @@ class FarmaliderClient:
             while self._in_flight:
                 self._request_gate.wait()
         metrics = self.metrics_snapshot()
+        if self._lookup_diagnostics:
+            logging.info(
+                "FarmaLíder: respostas de cadastro não aproveitadas | segmento=%s | motivos=%s. HTTP 200 não comprova vínculo ou formato válido.",
+                self.customer_segment,
+                dict(sorted(self._lookup_diagnostics.items())),
+            )
+        if self._segment_rejection_details:
+            logging.info(
+                "FarmaLíder: registros recusados na conferência de segmento | "
+                "detalhes=%s. Contagem de registros de resposta, não de contatos únicos.",
+                dict(sorted(self._segment_rejection_details.items())),
+            )
+        if self._directory_attempted or self._execution_cache is not None:
+            logging.info(
+                "FarmaLíder: reaproveitamento nesta execução | cadastros locais=%s | leituras HTTP evitadas=%s | cadastros %s=%s | últimos pedidos locais=%s | pedidos por ID locais=%s.",
+                metrics["customer_directory_hits"],
+                metrics["execution_read_cache_hits"],
+                self.customer_segment,
+                metrics["customer_directory_records"],
+                metrics["customer_directory_cpf_hits"],
+                metrics["customer_directory_order_hits"],
+            )
         if metrics["total_requests"]:
             logging.info(
                 "FarmaLíder diagnóstico final: HTTP=%s; 200=%s; 404=%s; 5xx=%s; "
@@ -202,6 +297,10 @@ class FarmaliderClient:
                 metrics["recovery_activations"],
                 metrics["open_circuits"],
             )
+        if self._execution_cache is not None:
+            self._execution_cache.close()
+            self._execution_cache = None
+        self.customer_directory = None
         with self._sessions_lock:
             sessions = list(self._sessions)
             self._sessions.clear()
@@ -216,7 +315,7 @@ class FarmaliderClient:
             self._request_gate.notify_all()
 
     def _delivery_path(self, path: str) -> str:
-        prefix = "/api/Delivery/hml" if self.use_hml else "/api/Delivery"
+        prefix = "/api/Delivery"
         return f"{prefix}/{path.lstrip('/')}"
 
     def _wait_before_request(self, endpoint_label: str) -> RequestPermit:
@@ -415,8 +514,12 @@ class FarmaliderClient:
         # Não registra CPF/código do pedido no log.
         if "/cliente/cpf/" in path:
             return "cliente/cpf"
+        if "/clientes/" in path:
+            return "clientes/segmento"
         if "/pedido/" in path:
             return "pedido"
+        if "/pedidos/" in path:
+            return "pedidos/segmento"
         return "delivery"
 
     def _diagnostic_ref(self, kind: str, identity: str | int) -> str:
@@ -543,6 +646,17 @@ class FarmaliderClient:
         is_slow = slow_threshold > 0 and elapsed_seconds >= slow_threshold
 
         with self._metrics_lock:
+            label = (
+                endpoint_label
+                if endpoint_label in {"pedidos/segmento", "clientes/segmento"}
+                else "outros"
+            )
+            entry = self._endpoint_timings.setdefault(
+                label, {"tentativas": 0, "segundos": 0.0, "maximo_segundos": 0.0}
+            )
+            entry["tentativas"] += 1
+            entry["segundos"] += elapsed_seconds
+            entry["maximo_segundos"] = max(entry["maximo_segundos"], elapsed_seconds)
             self._total_requests += 1
             if status_code is not None:
                 self._status_counts[status_code] = (
@@ -576,6 +690,11 @@ class FarmaliderClient:
         with self._metrics_lock:
             self._total_retries += 1
 
+    def endpoint_metrics(self):
+        """Somente rótulos estáticos e tempos; nenhuma URL/query."""
+        with self._metrics_lock:
+            return {k: dict(v) for k, v in self._endpoint_timings.items()}
+
     def metrics_snapshot(self) -> dict[str, int | float]:
         with self._rate_lock:
             effective_delay_ms = self._effective_delay_seconds * 1000
@@ -605,6 +724,15 @@ class FarmaliderClient:
             else:
                 p95 = 0.0
             return {
+                "customer_directory_hits": self._directory_hits,
+                "customer_directory_cpf_hits": self._directory_cpf_hits,
+                "customer_directory_order_hits": self._directory_order_hits,
+                "execution_read_cache_hits": self._execution_cache.hits
+                if self._execution_cache is not None
+                else 0,
+                "customer_directory_records": len(self.customer_directory.by_id)
+                if self.customer_directory is not None
+                else 0,
                 "total_requests": total,
                 "retries": self._total_retries,
                 "rate_limits": self._rate_limit_responses,
@@ -651,14 +779,20 @@ class FarmaliderClient:
         allow_customer_list: bool = False,
         diagnostic_ref: str = "-",
         private_cpf: str | None = None,
+        query: dict[str, str | int] | None = None,
     ) -> dict[str, Any] | list[dict[str, Any]] | None:
         endpoint_label = self._endpoint_label(path)
+        if query is not None and (
+            endpoint_label != "pedidos/segmento"
+            or set(query) != {"dataInicio", "dataFim", "pagina", "limite"}
+        ):
+            raise ValueError("Parâmetros não autorizados para a rota.")
+        request_params: dict[str, str | int] = dict(query) if query is not None else {}
+        request_params["token"] = self.token
         last_server_response: requests.Response | None = None
 
         for attempt in range(1, FARMALIDER_MAX_RETRIES + 1):
             response: requests.Response | None = None
-            self._sync_base_url_from_environment()
-            url = f"{self.base_url}{path}"
             with self._private_request_slot(
                 endpoint_label,
                 private_cpf,
@@ -666,13 +800,20 @@ class FarmaliderClient:
                 last_server_response,
                 attempt,
             ) as permit:
+                url, proxies = self._request_route(path)
                 started = time.monotonic()
                 try:
                     response = self._get_session().get(
                         url,
-                        params={"token": self.token},
-                        timeout=FARMALIDER_REQUEST_TIMEOUT_SECONDS,
+                        params=request_params,
+                        timeout=(
+                            FARMALIDER_CONNECT_TIMEOUT_SECONDS,
+                            FARMALIDER_DIRECTORY_TIMEOUT_SECONDS
+                            if endpoint_label == "clientes/segmento"
+                            else FARMALIDER_REQUEST_TIMEOUT_SECONDS,
+                        ),
                         allow_redirects=False,
+                        proxies=proxies,
                     )
                 except requests.RequestException as exc:
                     self._record_request(
@@ -686,6 +827,8 @@ class FarmaliderClient:
                         raise FarmaliderError(
                             "Falha de rede não recuperável na FarmaLíder: "
                             + failure.summary
+                            + " "
+                            + self._route_summary(url, proxies)
                         ) from None
                     self._protect_after_failure(
                         endpoint_label=endpoint_label,
@@ -696,7 +839,8 @@ class FarmaliderClient:
                     )
                     if attempt < FARMALIDER_MAX_RETRIES:
                         self._refresh_network_route(
-                            reason=f"falha recuperável em {endpoint_label}"
+                            reason=f"falha recuperável em {endpoint_label}",
+                            attempt=attempt if failure.phase != "resposta" else 1,
                         )
 
                 if response is not None:
@@ -707,6 +851,8 @@ class FarmaliderClient:
                         endpoint_label=endpoint_label,
                     )
                     status = response.status_code
+                    if 300 <= status < 400:
+                        raise FarmaliderError("Redirecionamento da API recusado.")
                     if status in {401, 403}:
                         self._mark_unhealthy()
                         logging.error(
@@ -721,6 +867,18 @@ class FarmaliderClient:
                             f"FarmaLíder API retornou HTTP {status}. "
                             "Verifique o token e a permissão para esta rota."
                         )
+                    if status == 404 and endpoint_label == "pedidos/segmento" and query:
+                        from order_history import empty_history_envelope
+
+                        empty = empty_history_envelope(
+                            status,
+                            (response.content or b"").decode("utf-8", errors="replace"),
+                            query["pagina"],
+                            query["limite"],
+                        )
+                        if empty is not None:
+                            self._mark_healthy(permit, endpoint_label)
+                            return empty
                     if status == 404 and allow_not_found:
                         self._mark_healthy(permit, endpoint_label)
                         return None
@@ -771,17 +929,27 @@ class FarmaliderClient:
                     else:
                         try:
                             response.raise_for_status()
-                            payload = response.json()
                         except requests.RequestException:
                             self._mark_unhealthy()
                             raise FarmaliderError(
                                 f"FarmaLíder API retornou HTTP {status}."
                             ) from None
+                        try:
+                            payload = response.json()
                         except ValueError:
                             self._mark_unhealthy()
+                            if endpoint_label == "cliente/cpf":
+                                self._reject_lookup("ERRO_JSON_CLIENTE_API")
                             raise FarmaliderError(
                                 "FarmaLíder API retornou JSON inválido."
                             ) from None
+                        if (
+                            payload is None
+                            and allow_not_found
+                            and endpoint_label == "pedido"
+                        ):
+                            self._mark_healthy(permit, endpoint_label)
+                            return {"_nexoflow_no_order": True}
                         if not isinstance(payload, dict) and not (
                             allow_customer_list
                             and isinstance(payload, list)
@@ -790,6 +958,8 @@ class FarmaliderClient:
                             )
                         ):
                             self._mark_unhealthy()
+                            if endpoint_label == "cliente/cpf":
+                                self._reject_lookup("ERRO_RESPOSTA_CLIENTE_API")
                             raise FarmaliderError(
                                 "FarmaLíder API retornou um formato inesperado."
                             )
@@ -824,16 +994,274 @@ class FarmaliderClient:
 
         raise FarmaliderError("Falha inesperada ao consultar a FarmaLíder API.")
 
+    def prepare_customer_directory(
+        self, *, expected_contacts: int | None, force: bool = False
+    ) -> bool:
+        import sqlite3
+
+        from farmalider_customers import CustomerDirectory, ExecutionReadCache
+        from project_paths import load_private_settings
+        from task_progress import TaskProgress
+
+        settings = load_private_settings()
+        mode = (
+            str(getattr(settings, "FARMALIDER_CUSTOMER_DIRECTORY_MODE", "auto"))
+            .strip()
+            .lower()
+        )
+        if mode not in {"auto", "on", "off"}:
+            raise ValueError(
+                "FARMALIDER_CUSTOMER_DIRECTORY_MODE deve ser auto, on ou off."
+            )
+        minimum = max(
+            1, int(getattr(settings, "FARMALIDER_CUSTOMER_DIRECTORY_MIN_CONTACTS", 500))
+        )
+        with self._directory_lock:
+            if self._execution_cache is None:
+                try:
+                    self._execution_cache = ExecutionReadCache()
+                except (OSError, ValueError, sqlite3.Error):
+                    logging.warning(
+                        "FarmaLíder: cache privado indisponível; consultas diretas preservadas."
+                    )
+            if not force and (
+                mode == "off"
+                or (
+                    mode == "auto"
+                    and expected_contacts is not None
+                    and expected_contacts < minimum
+                )
+            ):
+                return False
+            if self._directory_attempted:
+                return self.customer_directory is not None
+            self._directory_attempted = True
+            try:
+                with TaskProgress(
+                    "FarmaLíder: base cadastral FARMA",
+                    1,
+                    unit="consultas",
+                    interval=15,
+                    detail=lambda: (
+                        "aguardando base completa; resposta pode demorar até 10 minutos por tentativa"
+                    ),
+                ) as progress:
+                    directory = CustomerDirectory(self.get_clientes_segmento("FARMA"))
+                    progress.advance()
+                self.customer_directory = directory
+                logging.info(
+                    "FarmaLíder: índice cadastral FARMA pronto; %s. Ausência no índice não confirma ausência de compra.",
+                    directory.metrics(),
+                )
+            except (FarmaliderAuthError, FarmaliderUnavailableError):
+                raise
+            except (FarmaliderError, ValueError) as exc:
+                logging.warning(
+                    "FarmaLíder: índice FARMA indisponível (%s); %s.",
+                    type(exc).__name__,
+                    "Recompra mantém os casos incompletos pendentes"
+                    if force
+                    else "consultas individuais continuam",
+                )
+            return self.customer_directory is not None
+
+    def reset_execution_reads(self):
+        """Uma aplicação exige consultas novas, mesmo com o mesmo cliente Python."""
+        with self._directory_lock:
+            if self._execution_cache is not None:
+                self._execution_cache.close()
+                self._execution_cache = None
+            self.customer_directory = None
+            self._directory_attempted = False
+
+    def get_clientes_segmento(self, segmento: str = "FARMA"):
+        if segmento not in {"FARMA", "PET"}:
+            raise ValueError("Segmento deve ser FARMA ou PET.")
+        return self._request_json(
+            self._delivery_path(f"clientes/{segmento}"),
+            allow_not_found=True,
+            allow_customer_list=True,
+        )
+
+    def get_pedidos_history(self, query, page: int):
+        """Uma página do contrato oficial; token codificado apenas pelo requests."""
+        if query.segment != self.customer_segment:
+            raise ValueError("Histórico pertence a outro segmento.")
+        if type(page) is not int or not 1 <= page <= 2147483647:
+            raise ValueError("Página inválida.")
+        try:
+            return self._request_json(
+                self._delivery_path(f"pedidos/{query.segment.lower()}"),
+                query={
+                    "dataInicio": query.start,
+                    "dataFim": query.api_end,
+                    "pagina": page,
+                    "limite": query.limit,
+                },
+            )
+        except FarmaliderBadRequestError:
+            raise FarmaliderBadRequestError(
+                "Histórico: a API recusou a consulta (HTTP 400). "
+                f"Segmento={query.segment}; início={query.start}; fim enviado={query.api_end}; "
+                f"página={page}; limite={query.limit}. "
+                "O HTTP 400 não confirma qual parâmetro foi recusado. "
+                "O limite permitido pela API é de 1 a 500. "
+                "Não houve troca automática de limite nem confirmação desta página. "
+                "Se persistir, conferir com a API os parâmetros aceitos."
+            ) from None
+
+    def get_cliente_cadastro_by_cpf(self, cpf: str):
+        if self.customer_directory is not None:
+            candidates = self.customer_directory.candidates(cpf)
+            if candidates:
+                with self._metrics_lock:
+                    self._directory_hits += 1
+                return candidates
+        payload = self.get_cliente_by_cpf(cpf)
+        from farmalider_integration import explicit_no_order
+
+        # Null basta para encerrar a consulta de pedido, mas não comprova que
+        # um cadastro global pertence à organização atual para deduplicação.
+        records = payload if isinstance(payload, list) else [payload]
+        usable = []
+        for record in records:
+            if isinstance(record, dict) and explicit_no_order(record):
+                markers = {
+                    str(part["segmento"]).strip().upper()
+                    for part in (record, record.get("cliente"))
+                    if isinstance(part, dict) and part.get("segmento") not in (None, "")
+                }
+                if markers != {self.customer_segment}:
+                    continue
+            if record is not None:
+                usable.append(record)
+        if not usable:
+            return None
+        return usable if isinstance(payload, list) else usable[0]
+
+    def _cached_read(self, kind: str, key: str, fetch):
+        # Ativado somente para a preparação desta execução, nunca persistido
+        # entre dry-run e apply ou tratado como prova de uma compra posterior.
+        if self._execution_cache is not None:
+            return self._execution_cache.read(kind, key, fetch)
+        return fetch()
+
     def get_cliente_by_cpf(
         self, cpf: str
     ) -> dict[str, Any] | list[dict[str, Any]] | None:
-        return self._request_json(
+        if self.customer_directory is not None:
+            snapshot = self.customer_directory.latest_by_cpf(cpf)
+            if snapshot is not None:
+                with self._metrics_lock:
+                    self._directory_cpf_hits += 1
+                return snapshot
+        return self._cached_read("cpf", cpf, lambda: self._fetch_customer(cpf))
+
+    customer_segment = "FARMA"
+
+    def _fetch_customer(self, cpf):
+        from farmalider_customers import CustomerDirectory, positive_id
+        from farmalider_integration import explicit_no_order
+
+        payload = self._request_json(
             self._delivery_path(f"cliente/cpf/{cpf}"),
             allow_not_found=True,
             allow_customer_list=True,
             diagnostic_ref=self.cpf_diagnostic_ref(cpf),
             private_cpf=cpf,
         )
+        if payload is None:
+            return None
+        records = payload if isinstance(payload, list) else [payload]
+        if not records:
+            return None
+        accepted = []
+        no_orders = []
+        rejected = []
+        for record in records:
+            if not isinstance(record, dict):
+                self._reject_lookup("ERRO_RESPOSTA_CLIENTE_API")
+            customer = record.get("cliente", record)
+            latest = record.get("ultimoPedido")
+            if not isinstance(customer, dict):
+                self._reject_lookup("ERRO_RESPOSTA_CLIENTE_API")
+            if not positive_id(customer.get("id")):
+                self._reject_lookup("ERRO_RESPOSTA_CLIENTE_API")
+            if explicit_no_order(record):
+                # Nenhum pedido existe para fornecer um marcador de segmento.
+                # A seleção por CPF/identidade ocorre normalmente no consumidor;
+                # este cadastro não autoriza enriquecimento ou criação de venda.
+                no_orders.append(record)
+                continue
+            markers = {
+                str(part["segmento"]).strip().upper()
+                for part in (record, customer, latest)
+                if isinstance(part, dict) and part.get("segmento") not in (None, "")
+            }
+            if markers and markers != {self.customer_segment}:
+                detail = (
+                    "MARCADORES_CONFLITANTES"
+                    if len(markers) > 1
+                    else "OUTRO_SEGMENTO"
+                    if markers <= {"FARMA", "PET"}
+                    else "MARCADOR_DESCONHECIDO"
+                )
+                self._record_segment_rejection(detail)
+                rejected.append(
+                    "CPF_FORA_SEGMENTO_API"
+                    if markers <= {"FARMA", "PET"} and len(markers) == 1
+                    else "ERRO_SEGMENTO_NAO_CONFIRMADO_API"
+                )
+                continue
+            if not markers:
+                self._record_segment_rejection(
+                    "SEM_MARCADOR_E_SEM_ID_NO_INDICE"
+                    if self.customer_directory is not None
+                    else "SEM_MARCADOR_E_INDICE_INDISPONIVEL"
+                )
+                rejected.append("ERRO_SEGMENTO_NAO_CONFIRMADO_API")
+                continue
+            accepted.append(record)
+        if not accepted:
+            if no_orders:
+                return no_orders if isinstance(payload, list) else no_orders[0]
+            self._reject_lookup(
+                "CPF_FORA_SEGMENTO_API"
+                if rejected and set(rejected) == {"CPF_FORA_SEGMENTO_API"}
+                else "ERRO_SEGMENTO_NAO_CONFIRMADO_API"
+            )
+        # Somente snapshots completos, com proprietário/data/itens verificados,
+        # dispensam uma segunda leitura do mesmo pedido durante esta execução.
+        directory = CustomerDirectory(accepted, segment=self.customer_segment)
+        if directory.orders:
+            from datetime import UTC, datetime
+
+            from customer_observations import record_directory
+
+            record_directory(directory, datetime.now(UTC).isoformat())
+        if self._execution_cache is not None:
+            for code in directory.orders:
+                snapshot = directory.order_by_id(code)
+                if snapshot is None:
+                    continue
+                snapshot["_nexoflow_source"] = "FARMALIDER_CLIENTE_CPF"
+                snapshot["capa"]["segmento"] = self.customer_segment
+                self._execution_cache.read("pedido", code, lambda value=snapshot: value)
+        return accepted if isinstance(payload, list) else accepted[0]
+
+    def _record_segment_rejection(self, detail):
+        # Somente categorias fixas; nenhum conteúdo/identificador da resposta.
+        with self._metrics_lock:
+            self._segment_rejection_details[detail] = (
+                self._segment_rejection_details.get(detail, 0) + 1
+            )
+
+    def _reject_lookup(self, code):
+        error = FarmaliderLookupError(code)
+        code = error.code
+        with self._metrics_lock:
+            self._lookup_diagnostics[code] = self._lookup_diagnostics.get(code, 0) + 1
+        raise error
 
     def _record_private_failure(
         self,
@@ -902,15 +1330,37 @@ class FarmaliderClient:
             raise
 
     def get_pedido(self, codigo: str | int) -> dict[str, Any] | None:
-        # Listas são aceitas somente no GET de cliente; este GET já as rejeita.
+        if self.customer_directory is not None:
+            snapshot = self.customer_directory.order_by_id(str(codigo))
+            if snapshot is not None:
+                with self._metrics_lock:
+                    self._directory_order_hits += 1
+                return snapshot
         return cast(
             dict[str, Any] | None,
-            self._request_json(
-                self._delivery_path(f"pedido/{codigo}"),
-                allow_not_found=True,
-                diagnostic_ref=self._diagnostic_ref("pedido", codigo),
+            self._cached_read(
+                "pedido",
+                str(codigo),
+                lambda: self._fetch_pedido(codigo),
             ),
         )
+
+    def _fetch_pedido(self, codigo):
+        payload = self._request_json(
+            self._delivery_path(f"pedido/{codigo}"),
+            allow_not_found=True,
+            diagnostic_ref=self._diagnostic_ref("pedido", codigo),
+        )
+        if isinstance(payload, dict) and isinstance(payload.get("capa"), dict):
+            markers = {
+                str(part["segmento"]).strip().upper()
+                for part in (payload, payload["capa"])
+                if part.get("segmento") not in (None, "")
+            }
+            if markers != {self.customer_segment}:
+                self._record_segment_rejection("PEDIDO_SEM_SEGMENTO_COMPATIVEL")
+                return {**payload, "_nexoflow_invalid_segment": True}
+        return payload
 
     def test_connection(self) -> dict[str, Any]:
         """Valida rede/autenticação com a mesma resiliência das consultas reais."""
@@ -921,17 +1371,20 @@ class FarmaliderClient:
 
         for attempt in range(1, FARMALIDER_MAX_RETRIES + 1):
             response: requests.Response | None = None
-            self._sync_base_url_from_environment()
-            url = f"{self.base_url}{path}"
 
             with self._request_slot(endpoint_label) as permit:
+                url, proxies = self._request_route(path)
                 started = time.monotonic()
                 try:
                     response = self._get_session().get(
                         url,
                         params={"token": self.token},
-                        timeout=FARMALIDER_REQUEST_TIMEOUT_SECONDS,
+                        timeout=(
+                            FARMALIDER_CONNECT_TIMEOUT_SECONDS,
+                            FARMALIDER_REQUEST_TIMEOUT_SECONDS,
+                        ),
                         allow_redirects=False,
+                        proxies=proxies,
                     )
                 except requests.RequestException as exc:
                     elapsed = time.monotonic() - started
@@ -950,6 +1403,8 @@ class FarmaliderClient:
                         raise FarmaliderError(
                             "Falha de rede no preflight da FarmaLíder: "
                             + failure.summary
+                            + " "
+                            + self._route_summary(url, proxies)
                         ) from None
 
                     self._protect_after_failure(
@@ -961,7 +1416,8 @@ class FarmaliderClient:
                     )
                     if attempt < FARMALIDER_MAX_RETRIES:
                         self._refresh_network_route(
-                            reason="falha recuperável no preflight FarmaLíder"
+                            reason="falha recuperável no preflight FarmaLíder",
+                            attempt=attempt if failure.phase != "resposta" else 1,
                         )
                     logging.warning(
                         "FarmaLíder %s [preflight]: %s Tentativa %s/%s.",

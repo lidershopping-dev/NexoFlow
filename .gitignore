@@ -1,3 +1,4 @@
+# Arquivos locais, dados privados e temporários excluídos do versionamento.
 .venv/
 __pycache__/
 *.pyc
@@ -8,6 +9,7 @@ secrets_config.py
 .env.*
 credentials/google_credentials.json
 credentials/*.json
+credentials/weni/
 
 # Logs
 logs/privado/
@@ -15,6 +17,7 @@ diagnosticos_privados/
 farmalider_falhas_*.jsonl
 logs/*.log
 logs/*.log.*
+logs/meta_ads_mcp_*.json
 logs/delivery*review.json
 logs/delivery*review.txt
 
@@ -34,3 +37,21 @@ logs/weni*state*.json
 logs/weni*review*.json
 logs/weni*review*.txt
 logs/weni*audit*.jsonl
+
+# Comprovantes, backups e lock privados da deduplicação
+logs/duplicados/
+
+# Revisões Delivery arquivadas com dados privados
+logs/delivery_historico/
+
+# Chaves e certificados privados de assinatura
+*.pfx
+*.p12
+*.pem
+*.key
+
+# MCP Meta: somente metadados públicos; nenhum JSON/token local.
+!credentials/mcp/
+credentials/mcp/*
+!credentials/mcp/.gitignore
+!credentials/mcp/README.md

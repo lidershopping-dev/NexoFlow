@@ -1,0 +1,9 @@
+---
+description: Contratos de pedidos, identidade, financeiro, atribuição e Recompra.
+globs: "app/**/*.py,hub/nexoflow_hub/**/*.py,hub/tests/**/*.py"
+alwaysApply: false
+---
+
+Leia docs/ai/CONTRATOS_E_EXCECOES.md para identificar o contrato e seu escopo.
+Compare comportamento e dados do mesmo contexto antes de extrair código compartilhado.
+Registre correção funcional separadamente de reorganização. Valide os riscos da área alterada.

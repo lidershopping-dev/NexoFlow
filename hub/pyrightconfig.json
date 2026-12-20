@@ -1,0 +1,12 @@
+{
+  "include": [
+    "nexoflow_hub"
+  ],
+  "extraPaths": [
+    ".",
+    "../app",
+    ".."
+  ],
+  "pythonVersion": "3.12",
+  "typeCheckingMode": "basic"
+}

@@ -1,0 +1,38 @@
+.api-sources { margin: 14px 0 24px; }
+.api-sources h3 { margin: 0 0 12px; }
+.api-source-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr)); gap: 12px; }
+.api-source-summary { min-width: 0; padding: 14px; }
+.api-source-summary h4 { margin: 0 0 10px; color: var(--heading); font-size: 1rem; }
+.api-source-summary dl { margin: 0; }
+.api-source-summary dl > div { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.api-source-summary dt { min-width: 0; overflow-wrap: anywhere; color: var(--muted); }
+.api-source-summary dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; font-weight: 650; }
+.api-source-summary p { margin: 10px 0 0; color: var(--muted); font-size: .87rem; }
+.api-source-summary details { margin-top: 8px; }
+.api-source-summary summary { color: var(--blue); }
+.stat.stat-link {
+  position: relative;
+  padding-block: 15px 42px;
+  color: inherit;
+  text-decoration: none;
+  overflow: hidden;
+}
+.stat-link .stat-label { text-decoration: none; }
+.stat-link .stat-footer {
+  position: absolute;
+  inset: auto 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 33px;
+  padding: 6px 24px;
+  background: color-mix(in srgb, var(--teal) 8%, transparent);
+  color: var(--teal);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.stat-link:is(:hover, :focus-visible) .stat-footer {
+  background: color-mix(in srgb, var(--teal) 15%, transparent);
+}
+.stat-link:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }

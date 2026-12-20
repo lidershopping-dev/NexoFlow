@@ -37,7 +37,7 @@ def _upsert_result(
 
 @unittest.skipUnless(
     WEBHOOK_DEPENDENCIES_AVAILABLE,
-    "Dependências opcionais ausentes; instale requirements-webhook.txt.",
+    "Dependências opcionais ausentes; instale dependencias/requirements-webhook.txt.",
 )
 class WebhookRuntimeTests(unittest.TestCase):
     secret = "segredo-fictício-UTF-8"
@@ -83,6 +83,11 @@ class WebhookRuntimeTests(unittest.TestCase):
         ).start()
         self.event_factory = patch.object(
             webhook_eventos, "GoogleSheetsStore", return_value=self.store
+        ).start()
+        # Os testes de eventos e pedidos usam repositórios em memória.
+        patch(
+            "ds_backend.runtime.open_store",
+            side_effect=lambda settings, factory, **options: factory(),
         ).start()
 
     @staticmethod

@@ -1,5 +1,5 @@
-# NexoFlow 1.0
-name: Publicar NexoFlow 1.0
+# Automação de testes, empacotamento e publicação do NexoFlow 1.5.65.
+name: Publicar NexoFlow 1.5.65
 
 on:
   push:
@@ -9,17 +9,28 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publicar release após validação
+        type: boolean
+        default: false
+      validated_run_id:
+        description: ID da execução aprovada cujos pacotes serão publicados sem novo build
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 concurrency:
-  group: nexoflow-release-${{ github.ref }}
-  cancel-in-progress: true
+  # A publicação manual não deve cancelar os checks disparados pelo push.
+  # Publicações manuais aguardam a anterior; pushes substituem checks antigos.
+  group: nexoflow-release-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   qualidade:
-    if: github.repository == 'felipetelesbarbosa/NexoFlow'
+    if: ${{ github.repository == 'felipetelesbarbosa/NexoFlow' && (!inputs.validated_run_id) }}
     name: Qualidade e dependências
     runs-on: ubuntu-latest
     steps:
@@ -32,16 +43,19 @@ jobs:
         with:
           python-version: "3.14"
       - name: Instalar ferramentas de verificação
-        run: python -m pip install -r requirements.txt -r requirements-webhook.txt -r requirements-dev.txt
+        run: python -m pip install -r requirements.txt -r dependencias/requirements-webhook.txt -r dependencias/requirements-dev.txt
       - name: Validar código e tipos
         run: |
           ruff check .
           pyright
+          python scripts/sync_datastudio_schema.py --check
+      - name: Testar leitores Data Studio e histórico completo
+        run: node --test tests/test_continuation_connector.cjs tests/test_looker_abc_connector.cjs tests/test_history_connector.cjs tests/test_legacy_items_connector.cjs tests/test_connector_transport.cjs tests/test_postgres_connector.cjs tests/test_datastudio_connector.cjs
       - name: Auditar dependências
-        run: pip-audit -r requirements.txt -r requirements-webhook.txt
+        run: pip-audit -r requirements.txt -r dependencias/requirements-webhook.txt
 
   verificar-segredos:
-    if: github.repository == 'felipetelesbarbosa/NexoFlow'
+    if: ${{ github.repository == 'felipetelesbarbosa/NexoFlow' && (!inputs.validated_run_id) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -72,7 +86,7 @@ jobs:
             --mode history --repo "$GITHUB_WORKSPACE"
 
   validar-python:
-    if: github.repository == 'felipetelesbarbosa/NexoFlow'
+    if: ${{ github.repository == 'felipetelesbarbosa/NexoFlow' && (!inputs.validated_run_id) }}
     name: Testes Python ${{ matrix.python-version }}
     runs-on: windows-latest
     permissions:
@@ -98,7 +112,8 @@ jobs:
       - name: Instalar dependências
         shell: pwsh
         run: |
-          python -m pip install -r requirements.txt -r requirements-webhook.txt
+          python -m pip install "setuptools>=77" wheel
+          python -m pip install -r requirements.txt -r dependencias/requirements-webhook.txt
 
       - name: Testar compatibilidade sem APIs reais
         shell: pwsh
@@ -116,9 +131,45 @@ jobs:
           python -m unittest discover -s tests -t . -p "test_*.py" -v
           if ($LASTEXITCODE -ne 0) { throw "Os testes de leitura com a codificação padrão do Windows falharam." }
 
+  publicador-postgres:
+    if: ${{ github.repository == 'felipetelesbarbosa/NexoFlow' && (!inputs.validated_run_id) }}
+    name: Publicador PostgreSQL FARMA
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Preparar Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.14"
+      - name: Instalar dependências de homologação
+        run: python -m pip install -r requirements.txt -r dependencias/requirements-dev.txt -r integrations/bi_itens_publisher/requirements.lock pytest==9.2.0 httpx==0.28.1
+      - name: Auditar dependências do recebedor
+        run: pip-audit -r integrations/bi_itens_publisher/requirements.lock
+      - name: Compilar API Linux
+        run: docker build --build-arg NEXOFLOW_SOURCE_SHA=${{ github.sha }} -f integrations/bi_itens_publisher/Dockerfile -t nexoflow-bi-itens-publicador:test .
+      - name: Testar PostgreSQL temporário e API privada sem portas públicas
+        run: python scripts/test_postgres_publisher.py --image nexoflow-bi-itens-publicador:test
+      - name: Conferir dependências do contrato definitivo
+        shell: bash
+        run: |
+          if cmp -s integrations/bi_itens_publisher/requirements.lock integrations/datastudio/requirements.lock; then
+            echo "Lock idêntico ao recebedor auditado nesta execução."
+          else
+            pip-audit -r integrations/datastudio/requirements.lock
+          fi
+      - name: Compilar serviços definitivos isolados
+        run: docker build --build-arg NEXOFLOW_SOURCE_SHA=${{ github.sha }} -f integrations/datastudio/Dockerfile -t nexoflow-datastudio:test .
+      - name: Testar migração, papéis, transações, leitura e HTTP privados
+        run: python scripts/test_datastudio_postgres.py --image nexoflow-datastudio:test
+
+
   validar-e-publicar:
-    if: github.repository == 'felipetelesbarbosa/NexoFlow'
-    needs: [qualidade, verificar-segredos, validar-python]
+    # Integrações preparatórias explicitamente autorizadas sem release.
+    if: ${{ github.repository == 'felipetelesbarbosa/NexoFlow' && (!inputs.validated_run_id && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[skip release]') || contains(github.event.head_commit.message, '[preparar pacotes]'))) }}
+    needs: [qualidade, verificar-segredos, validar-python, publicador-postgres]
     runs-on: windows-latest
     permissions:
       contents: read
@@ -138,13 +189,37 @@ jobs:
         shell: pwsh
         run: |
           if ($env:GITHUB_REF -cne "refs/heads/main") {
-            throw "A publicação do NexoFlow 1.0 deve partir da main."
+            throw "A publicação do NexoFlow 1.5.65 deve partir da main."
           }
-          $commitMessage = (& git log -1 --format=%B | Out-String).TrimEnd([char[]]"`r`n")
-          if ($LASTEXITCODE -ne 0) { throw "Não foi possível conferir a mensagem do commit." }
-          if ($commitMessage -cne "NexoFlow 1.0") {
-            throw "Use exatamente NexoFlow 1.0 como mensagem de commit antes de publicar."
-          }
+
+      - name: Go para launcher do Setup
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: "1.25.x"
+
+      - name: Testar menu e console real do NexoFlow Noturno
+        shell: pwsh
+        env:
+          GO111MODULE: 'off'
+        run: |
+          $fixture = Join-Path $env:RUNNER_TEMP ('nexoflow-segment-baseline-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $fixture | Out-Null
+          Copy-Item native_launcher/*.go -Destination $fixture
+          $baseline = & git show 7489011c6a6806d20f4a30049b02c33b75a867e9:native_launcher/common.go
+          if ($LASTEXITCODE -ne 0) { throw "Não foi possível preparar a regressão da versão anterior." }
+          [IO.File]::WriteAllLines((Join-Path $fixture 'common.go'), $baseline, [Text.UTF8Encoding]::new($false))
+          Push-Location $fixture
+          try {
+            $proof = & go test -tags noturno -run '^TestSegmentLocksAllowDifferentProfilesAndBlockSameProfile$' . 2>&1
+            $failed = $LASTEXITCODE -ne 0
+            Write-Host ($proof | Out-String)
+            if (-not $failed -or ($proof | Out-String) -notmatch '(FARMA bloqueou PET|admitiu duas cargas FARMA)') {
+              throw "A regressão não reproduziu a falha de isolamento da versão anterior."
+            }
+            Write-Host '[OK] Regressão reproduzida: a versão anterior falha no contrato de isolamento por segmento.'
+          } finally { Pop-Location; Remove-Item -LiteralPath $fixture -Recurse -Force }
+          go test -v -tags noturno ./native_launcher
+          if ($LASTEXITCODE -ne 0) { throw "Falha no menu ou na espera do console do NexoFlow Noturno." }
 
       - name: Python para testes
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -155,52 +230,78 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt -r requirements-webhook.txt
+          python -m pip install "setuptools>=77" wheel
+          python -m pip install -r requirements.txt -r dependencias/requirements-webhook.txt
 
-      - name: Executar testes
+      # A suíte completa já passou na matriz 3.11/3.14, nas duas codificações.
+      # Este job mantém os testes do pacote/executáveis/Setup, sem uma quinta suíte.
+      - name: Executar check-up operacional
         shell: pwsh
         run: |
-          python -m unittest discover -s tests -t . -p "test_*.py" -v
+          python app/run_checkup_tests.py
+          if ($LASTEXITCODE -ne 0) { throw "O check-up operacional falhou." }
 
       - name: Auditoria de consistência
         shell: pwsh
         run: |
           python app/auditar_consistencia.py
 
-      - name: Go para launcher do Setup
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version: "1.25.x"
+      - name: Testar contratos de assinatura sem chaves reais
+        shell: pwsh
+        run: ./scripts/test_sign_release.ps1
 
-      - name: Gerar pacotes 1.0
+      - name: Testar proteção da manutenção entre segmentos
+        shell: pwsh
+        run: ./scripts/test_segment_lock_windows.ps1
+
+      - name: Testar download verificado do Python
+        shell: pwsh
+        run: ./scripts/test_python_download.ps1
+
+      - name: Gerar pacotes 1.5.65
         shell: pwsh
         run: |
-          ./scripts/build_release.ps1 -Version "1.0"
+          ./scripts/build_release.ps1 -Version "1.5.65"
+
+      - name: Conferir conteúdo e hashes dos dois pacotes
+        shell: pwsh
+        run: |
+          python scripts/validate_release_run.py --assets-dir dist
+          if ($LASTEXITCODE -ne 0) { throw "Os pacotes não passaram na conferência de conteúdo e integridade." }
 
       - name: Validar ícones incorporados nos executáveis
         shell: pwsh
         run: |
-          ./scripts/test_executable_icons.ps1 -Version "1.0"
+          ./scripts/test_executable_icons.ps1 -Version "1.5.65"
+
+      - name: Testar Weni com BAT sintético e inspeção durante carga ativa
+        shell: pwsh
+        run: ./scripts/test_weni_launcher_windows.ps1
 
       - name: Testar executável Recompra + BAT no Windows
         shell: pwsh
         run: |
           ./scripts/test_recompra_launcher_windows.ps1
 
-      - name: Smoke test do Setup 1.0 no Windows
+      - name: Testar executável Noturno sem APIs
         shell: pwsh
         run: |
-          ./scripts/test_setup_windows.ps1 -SetupZip "dist/NexoFlow-Setup-1.0.zip"
+          ./scripts/test_noturno_launcher_windows.ps1
 
-      - name: Disponibilizar pacotes do NexoFlow 1.0
-        if: github.repository == 'felipetelesbarbosa/NexoFlow' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+      - name: Smoke test do Setup 1.5.65 no Windows
+        shell: pwsh
+        run: |
+          ./scripts/test_setup_windows.ps1 -SetupZip "dist/NexoFlow-Setup-1.5.65.zip"
+
+      - name: Disponibilizar pacotes do NexoFlow 1.5.65
+        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: NexoFlow-1.0-pacotes
+          name: ${{ github.event_name == 'pull_request' && 'NexoFlow-1.5.65-homologacao' || 'NexoFlow-1.5.65-pacotes' }}
           path: |
-            dist/NexoFlow-Setup-1.0.zip
-            dist/NexoFlow-1.0.zip
-            dist/SHA256SUMS-1.0.txt
+            dist/NexoFlow-Setup-1.5.65.zip
+            dist/NexoFlow-1.5.65.zip
+            dist/SHA256SUMS-1.5.65.txt
             dist/release-notes.md
           if-no-files-found: error
           retention-days: 7
@@ -208,10 +309,10 @@ jobs:
       - name: Resumo
         shell: pwsh
         run: |
-          Get-Content "dist/SHA256SUMS-1.0.txt"
+          Get-Content "dist/SHA256SUMS-1.5.65.txt"
 
   verificar-pacotes:
-    if: github.repository == 'felipetelesbarbosa/NexoFlow' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: ${{ github.repository == 'felipetelesbarbosa/NexoFlow' && (!inputs.validated_run_id && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')) }}
     needs: [verificar-segredos, validar-e-publicar]
     runs-on: ubuntu-latest
     permissions:
@@ -227,7 +328,7 @@ jobs:
       - name: Receber pacotes para análise
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          name: NexoFlow-1.0-pacotes
+          name: ${{ github.event_name == 'pull_request' && 'NexoFlow-1.5.65-homologacao' || 'NexoFlow-1.5.65-pacotes' }}
           path: dist
 
       - name: Instalar Gitleaks com SHA-256 conferido
@@ -249,24 +350,50 @@ jobs:
             --mode packages --repo "$GITHUB_WORKSPACE" --assets-dir "$GITHUB_WORKSPACE/dist"
 
   publicar:
-    if: github.repository == 'felipetelesbarbosa/NexoFlow' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: ${{ github.repository == 'felipetelesbarbosa/NexoFlow' && (!inputs.validated_run_id && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !contains(github.event.head_commit.message, '[skip release]') && (github.event_name != 'workflow_dispatch' || inputs.publish_release)) }}
     needs: [verificar-segredos, validar-e-publicar, verificar-pacotes]
     runs-on: windows-latest
     permissions:
       contents: write
+      actions: read
 
-    steps:
+    steps: &publicar_steps
       - name: Checkout do commit validado
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1
 
+      - name: Python para conferir os pacotes sem reinstalar dependências
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+
+      - name: Conferir a execução reutilizada antes de receber os pacotes
+        if: inputs.validated_run_id
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VALIDATED_RUN_ID: ${{ inputs.validated_run_id }}
+          PUBLISH_REQUESTED: ${{ inputs.publish_release }}
+        run: |
+          if ($env:PUBLISH_REQUESTED -cne 'true') { throw 'Reutilização exige publish_release=true.' }
+          python scripts/validate_release_run.py --repo "$env:GITHUB_REPOSITORY" --sha "$env:GITHUB_SHA" --run-id "$env:VALIDATED_RUN_ID"
+          if ($LASTEXITCODE -ne 0) { throw 'A execução de origem não autoriza publicação.' }
+
       - name: Receber pacotes validados
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          name: NexoFlow-1.0-pacotes
+          name: NexoFlow-1.5.65-pacotes
           path: dist
+          run-id: ${{ inputs.validated_run_id || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Revalidar os bytes dos pacotes antes de publicar
+        shell: pwsh
+        run: |
+          python scripts/validate_release_run.py --assets-dir dist
+          if ($LASTEXITCODE -ne 0) { throw 'Pacotes recebidos não foram confirmados.' }
 
       - name: Conferir o commit atual da main
         shell: pwsh
@@ -278,34 +405,64 @@ jobs:
             throw "A main recebeu outro commit. O release deve usar a execução mais recente."
           }
 
-      - name: Atualizar tag v1.0
+      - name: Preservar ou criar tag v1.5.65
         shell: pwsh
         run: |
-          git tag -f v1.0 "$env:GITHUB_SHA"
-          if ($LASTEXITCODE -ne 0) { throw "Falha ao preparar a tag v1.0." }
-          git push origin refs/tags/v1.0 --force
-          if ($LASTEXITCODE -ne 0) { throw "Falha ao atualizar a tag v1.0." }
+          $existing = (& git ls-remote origin refs/tags/v1.5.65 | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "Falha ao consultar a tag v1.5.65." }
+          if ($existing) {
+            if (($existing -split '\s+')[0] -cne $env:GITHUB_SHA) {
+              throw "A versão 1.5.65 já foi usada por outro commit. Incremente o patch antes de publicar."
+            }
+          } else {
+            git tag v1.5.65 "$env:GITHUB_SHA"
+            if ($LASTEXITCODE -ne 0) { throw "Falha ao preparar a tag v1.5.65." }
+            git push origin refs/tags/v1.5.65
+            if ($LASTEXITCODE -ne 0) { throw "Falha ao publicar a tag v1.5.65." }
+          }
 
-      - name: Publicar NexoFlow 1.0 no GitHub
+      - name: Publicar NexoFlow 1.5.65 no GitHub
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload v1.0 "dist/NexoFlow-Setup-1.0.zip" "dist/NexoFlow-1.0.zip" "dist/SHA256SUMS-1.0.txt" --clobber
-          if ($LASTEXITCODE -ne 0) { throw "Falha ao enviar os pacotes do NexoFlow 1.0." }
-          gh release edit v1.0 --title "NexoFlow 1.0" --notes-file "dist/release-notes.md"
-          if ($LASTEXITCODE -ne 0) { throw "Falha ao atualizar as notas do NexoFlow 1.0." }
-          # Republicar preserva a tag e os arquivos, atualizando a data exibida.
-          gh release edit v1.0 --draft
-          if ($LASTEXITCODE -ne 0) { throw "Falha ao preparar a republicacao do NexoFlow 1.0." }
-          gh release edit v1.0 --draft=false --latest
-          if ($LASTEXITCODE -ne 0) {
-            # Uma segunda tentativa evita deixar o release em rascunho por falha temporaria.
-            gh release edit v1.0 --draft=false --latest
-            if ($LASTEXITCODE -ne 0) { throw "Falha ao republicar o NexoFlow 1.0." }
+          $isDraft = (& gh release view v1.5.65 --json isDraft --jq '.isDraft' 2>$null | Out-String).Trim()
+          if ($LASTEXITCODE -eq 0) {
+            if ($isDraft -cne 'true') {
+              throw "A versão 1.5.65 já foi publicada. Incremente o patch para entregar novo código; não sobrescreva pacotes públicos."
+            }
+          } else {
+            gh release create v1.5.65 --verify-tag --title "NexoFlow 1.5.65" --notes-file "dist/release-notes.md" --draft
+            if ($LASTEXITCODE -ne 0) { throw "Falha ao criar o rascunho NexoFlow 1.5.65." }
           }
+          # Somente um rascunho da mesma entrega pode receber artefatos novamente.
+          gh release upload v1.5.65 "dist/NexoFlow-Setup-1.5.65.zip" "dist/NexoFlow-1.5.65.zip" "dist/SHA256SUMS-1.5.65.txt" --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Falha ao enviar os pacotes do NexoFlow 1.5.65." }
+          gh release edit v1.5.65 --title "NexoFlow 1.5.65" --notes-file "dist/release-notes.md" --draft=false --latest
+          if ($LASTEXITCODE -ne 0) { throw "Falha ao publicar o NexoFlow 1.5.65." }
+
+          # A data vem do instante publicado pelo GitHub, após a publicação real.
+          $publishedAt = (& gh release view v1.5.65 --json publishedAt --jq '.publishedAt' | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or -not $publishedAt) { throw "Falha ao conferir a data real da publicação." }
+          try { $publicationZone = [TimeZoneInfo]::FindSystemTimeZoneById('America/Fortaleza') }
+          catch { $publicationZone = [TimeZoneInfo]::FindSystemTimeZoneById('SA Eastern Standard Time') }
+          $publicationDate = [TimeZoneInfo]::ConvertTime([DateTimeOffset]::Parse($publishedAt), $publicationZone).ToString('dd/MM/yyyy')
+          $notes = [IO.File]::ReadAllText((Join-Path $PWD 'dist/release-notes.md'))
+          $title, $content = $notes -split "\r?\n", 2
+          $datedNotes = "$title`n`nPublicado em **$publicationDate** (America/Fortaleza).`n`n" + $content.TrimStart([char[]]"`r`n")
+          [IO.File]::WriteAllText((Join-Path $PWD 'dist/release-notes.md'), $datedNotes, (New-Object Text.UTF8Encoding($false)))
+          gh release edit v1.5.65 --notes-file "dist/release-notes.md"
+          if ($LASTEXITCODE -ne 0) { throw "Release publicado, mas não foi possível registrar a data nas notas." }
 
       - name: Resumo
         shell: pwsh
         run: |
-          Get-Content "dist/SHA256SUMS-1.0.txt"
+          Get-Content "dist/SHA256SUMS-1.5.65.txt"
+
+  publicar-validado:
+    if: ${{ github.repository == 'felipetelesbarbosa/NexoFlow' && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.validated_run_id) }}
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      actions: read
+    steps: *publicar_steps

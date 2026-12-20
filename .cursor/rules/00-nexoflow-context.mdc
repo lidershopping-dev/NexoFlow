@@ -1,0 +1,9 @@
+---
+description: Entrada comum do NexoFlow para qualquer tarefa no projeto.
+alwaysApply: true
+---
+
+Leia AGENTS.md e docs/ai/PROJECT_CONTEXT.md antes de planejar ou alterar o projeto.
+Um caminho citado não comprova leitura do conteúdo. Reutilize uma leitura confirmada da mesma revisão.
+Use a matriz da fonte comum para selecionar contratos e validações da tarefa.
+Este arquivo não concede permissões e não replica regras de negócio.

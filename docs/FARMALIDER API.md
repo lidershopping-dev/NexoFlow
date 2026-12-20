@@ -2,11 +2,11 @@
 
 ## Consulta de CPFs válidos e inválidos
 
-Nas cargas Weni e Analytics, o NexoFlow consulta primeiro os CPFs matematicamente válidos e aguarda essa etapa terminar antes de consultar os inválidos preenchidos. Antes de classificar um CPF curto, o NexoFlow testa a reposição de zeros à esquerda até 11 dígitos; aceita essa forma somente quando os dois dígitos verificadores são válidos. A classificação rejeita sequências repetidas e dígitos incorretos. Identificadores que continuam inválidos após essa verificação e valores como `0` ou `00000000000` também são consultados, na segunda etapa. Valores sem dígitos não geram GET. O CPF original permanece no cadastro; a consulta remove a formatação e usa zeros à esquerda somente quando a validação matemática comprova a forma de 11 dígitos. Não troca dígitos existentes.
+Nas cargas Weni e Analytics, o NexoFlow consulta primeiro os CPFs matematicamente válidos e aguarda essa etapa terminar antes de consultar os inválidos preenchidos. Antes de classificar um CPF curto, o NexoFlow testa a reposição de zeros à esquerda até 11 dígitos; aceita essa forma somente quando os dois dígitos verificadores são válidos. A classificação rejeita sequências repetidas e dígitos incorretos. Identificadores preenchidos, não zerados e com formato utilizável que continuam inválidos após essa verificação são consultados na segunda etapa. CPF ausente, inteiramente zerado ou malformado é pendência cadastral e não gera GET por CPF. O CPF original permanece no cadastro; a consulta remove a formatação e usa zeros à esquerda somente quando a validação matemática comprova a forma de 11 dígitos. Não troca dígitos existentes.
 
 O Analytics deduplica os identificadores por execução e separa os lotes das duas etapas. As cargas Weni em partes seguem essa prioridade dentro da parte selecionada, preservando o manifesto e a revisão humana. Evidência válida de CPF em mensagens entra na primeira etapa quando for o valor efetivo do plano. Toda nova carga reconsulta os identificadores no escopo selecionado; respostas duplicadas só são compartilhadas dentro da mesma execução. CPFs válidos dispensam comparação de nome, telefone e e-mail. CPFs inválidos exigem nome ou telefone correspondente.
 
-`CPF_CONFIRMADO` identifica um CPF matematicamente válido encontrado na API; `CPF_INVALIDO_ENCONTRADO` identifica um CPF inválido cujo cliente foi confirmado também pelo primeiro nome ou pelo número local do telefone. Ambos alimentam o total de clientes encontrados, mas somente CPFs matematicamente válidos entram em `cpfs_validos`. HTTP 400 registra `CPF_REJEITADO_API`, sem retry e sem contar como falha 500; HTTP 404 registra `CPF_NAO_ENCONTRADO`; falhas de servidor/rede registram `ERRO_API`, sem autorizar um vínculo de cliente por CPF inválido. Os logs públicos mostram etapas e contagens, sem CPF. O diagnóstico privado de falhas 5xx aceita também identificadores curtos e zeros.
+`CPF_CONFIRMADO` identifica um CPF matematicamente válido encontrado na API; `CPF_INVALIDO_ENCONTRADO` identifica um CPF inválido cujo cliente foi confirmado também pelo primeiro nome ou pelo número local do telefone. Ambos alimentam o total de clientes encontrados, mas somente CPFs matematicamente válidos entram em `cpfs_validos`. HTTP 400 registra `CPF_REJEITADO_API`, sem retry e sem contar como falha 500; HTTP 404 registra `CPF_NAO_ENCONTRADO`; falhas de servidor/rede registram `ERRO_API`, sem autorizar um vínculo de cliente por CPF inválido. Os logs públicos mostram etapas e contagens, sem CPF. O diagnóstico privado de falhas 5xx aceita identificadores curtos consultáveis, sem enviar zeros à API.
 
 Para CPF inválido, a coincidência do CPF não confirma a pessoa. É obrigatório comparar **primeiro nome correspondente ou número local do telefone correspondente**. A comparação de nome usa somente o primeiro nome, desconsiderando acentos, maiúsculas e símbolos; sobrenomes não precisam coincidir. O e-mail não é obrigatório para essa validação. O telefone compara apenas o número local, ignorando o prefixo brasileiro +55 e o DDD, sem completar dígitos nem inserir o nono dígito. Números nativos da Weni têm precedência sobre campos antigos de telefone/WhatsApp.
 
@@ -16,7 +16,7 @@ O cache persistente de vínculos por CPF inválido não é reutilizado, incluind
 
 Pedidos antigos com CPF inválido permanecem preservados nas tabelas de origem, mas não entram nas vendas, na atribuição de anúncios nem em `BI_Pedidos` até serem revalidados pela nova regra. A origem de um novo pedido validado com CPF inválido recebe o marcador técnico `_IDENTIDADE_VALIDADA`, usado para distinguir esses registros. Após reinstalar, execute **carga completa da Weni, com revisão humana, e depois carga completa do Analytics** para revalidar a base e atualizar os indicadores.
 
-Para aproveitar um pedido, o CPF retornado precisa corresponder ao identificador consultado, o cliente deve ter ID positivo e o pedido deve pertencer ao mesmo cliente. CPF numérico no JSON pode perder zeros à esquerda: somente essa representação numérica equivalente é aceita, sem mudar a classificação nem o CPF na Weni. A consulta não comprova emissão oficial do CPF ou titularidade da pessoa; identificadores genéricos como zero exigem atenção na revisão humana. A extração de mensagens e a gravação de um novo CPF na Weni continuam exigindo validade matemática e contexto explícito.
+Para aproveitar um pedido, o CPF retornado precisa corresponder ao identificador consultado, o cliente deve ter ID positivo e o pedido deve pertencer ao mesmo cliente. CPF numérico no JSON pode perder zeros à esquerda: somente essa representação numérica equivalente é aceita, sem mudar a classificação nem o CPF na Weni. A consulta não comprova emissão oficial do CPF ou titularidade da pessoa; identificadores genéricos como zero permanecem como pendência cadastral, sem autorizar vínculo de cliente ou pedido. A extração de mensagens e a gravação de um novo CPF na Weni continuam exigindo validade matemática e contexto explícito.
 
 Documentação atual do uso da API pelo **NexoFlow**.
 
@@ -43,6 +43,18 @@ Sem proxy:
 ```text
 https://api.farmalider.net.br:3200/farmalider
 ```
+
+## Cadastro de clientes por segmento
+
+A listagem completa pode aguardar 600 segundos por tentativa; consultas individuais mantêm 90 segundos. Se a listagem não fornecer um snapshot utilizável, a consulta por CPF continua disponível nos módulos que autorizam esse fallback, exigindo confirmação do segmento. **Exceção: Recompra FARMA usa somente a base geral por fase**, inclusive em cargas pequenas ou quando o índice não está disponível; a insuficiência fica pendente.
+
+```text
+GET /api/Delivery/clientes/{segmento}?token={token}
+```
+
+Pode retornar uma lista de objetos com `cliente`, `ultimoPedido` e `itens`. O objeto `cliente` contém ID, CPF, nome, celular, e-mail, sexo, nascimento, data de cadastro e endereços. O perfil selecionado usa `FARMA` ou `PET`. Os dois segmentos têm carga automática própria, em produção. Clientes e pedidos de outra marca não autorizam vínculos, exclusões ou gravações no perfil atual. O filtro de produtos humanos continua exclusivo da Farma.
+
+O índice preserva todos os candidatos de um CPF, bloqueia IDs repetidos com dados divergentes e mantém a seleção única conforme as regras abaixo. Snapshots completos e coerentes atendem às consultas de CPF e pedido em memória durante a execução. Nos módulos Analytics, Update Weni e tickets, dados apenas cadastrais, ausentes ou incompletos podem usar as consultas individuais. Na Recompra FARMA não há esse fallback: `CPF_NAO_CONFIRMADO_BASE_GERAL` indica CPF ausente do índice e `PEDIDO_NAO_CONFIRMADO_BASE_GERAL` indica pedido sem snapshot suficiente. `ERRO_BASE_GERAL_INCOMPLETA` indica que a consulta geral não produziu índice utilizável. Nenhum desses códigos comprova ausência de compra. Na Recompra, após sete dias completos desde `pedido_data` na Weni, a falta de validação pode gerar remoção preventiva do grupo (`PEDIDO_PENDENTE_7_DIAS`), sem apagar cliente, pedidos ou pendências de revalidação. O prazo depende de data válida e é conferido antes da gravação. O histórico é registrado uma vez por índice carregado, com nova observação após reset e nova leitura. O endereço cadastral usado para preencher localização precisa corresponder ao último pedido. Consulte [Cadastro por segmento](CADASTRO%20FARMA.md).
 
 ## Cliente por CPF
 
@@ -97,7 +109,7 @@ capa -> dados do pedido
 itens -> produtos do pedido
 ```
 
-Se o GET por pedido falhar temporariamente e o GET por CPF trouxe `ultimoPedido + itens` válidos, o NexoFlow pode usar esse primeiro retorno como fallback completo.
+Nos módulos que usam consultas individuais, se o GET por pedido falhar temporariamente e o GET por CPF trouxe `ultimoPedido + itens` válidos, o NexoFlow pode usar esse primeiro retorno como fallback completo.
 
 Se o GET por CPF não puder ser usado, a recuperação segue a ordem `pedido_id` da Weni e, por último, o ID extraído de `ultimo_pedido`. Esses campos servem apenas como **localizadores**. O conteúdo oficial do pedido ainda precisa vir de `GET /api/Delivery/pedido/{codigo}`.
 
@@ -123,7 +135,7 @@ No Google Sheets o pedido mantém:
 - `farmalider_frete`: frete retornado pela API;
 - `valor_total_faturamento`: produtos + frete.
 
-Assim, o Looker Studio consegue exibir produto e frete separadamente e, ao mesmo tempo, usar o total faturado correto.
+Assim, o Data Studio consegue exibir produto e frete separadamente e, ao mesmo tempo, usar o total faturado correto.
 
 ## Status do pedido
 
@@ -141,7 +153,7 @@ De-para usado pela integração:
 
 A Weni armazena o código efetivo em `pedido_status`. O normalizador aceita os códigos -2 a 4 e os nomes oficiais `EmAberto`, `PendenteDePagamento`, `EmProcessamento`, `ProntoParaRota`, `EmTransito`, `Concluido` e `Cancelado`. Cancelamento explícito ou `formaPagamento=0` ou `_` força o código 3, Cancelado. O helper `effective_order_status_code(order)` aplica essa regra para Weni/BI; o Analytics deriva o nome amigável. `Pedidos_FarmaLider` preserva o status bruto retornado pela API em `farmalider_status_pedido`, inclusive quando ele difere do status efetivo.
 
-No Analytics/Looker, pedidos validados pela API em estados documentados não cancelados entram nas métricas de venda, incluindo Em processamento (0). A mesma regra vale para `ultima_compra` e Recompra, mantendo as demais validações. Cada nova carga reconsulta os pedidos no escopo selecionado, mesmo sem alteração do contato na Weni. Os estados -2, -1, 0, 1 e 4 permanecem em rechecagem até Concluído ou Cancelado. Os estados -2, -1, 0, 4, 1 e 2 contam como venda no dashboard; estados desconhecidos ficam pendentes. O estado 3 e o pagamento 0 ficam fora das vendas e encerram a rechecagem.
+No Analytics/Data Studio, pedidos validados pela API em estados documentados não cancelados entram nas métricas de venda, incluindo Em processamento (0). A mesma regra vale para a elegibilidade da Recompra, mantendo as demais validações. Compras e status podem mudar sem alteração do contato na Weni. No Analytics, pedidos já registrados são reconsultados somente quando sua data está entre hoje e 20 dias atrás, inclusive; pedidos anteriores são preservados. Pedidos novos ainda exigem validação inicial. A Recompra usa a seleção e a fonte atual descritas no seu guia. Os estados -2, -1, 0, 1 e 4 permanecem em rechecagem até Concluído ou Cancelado. Os estados -2, -1, 0, 4, 1 e 2 contam como venda no dashboard; estados desconhecidos ficam pendentes. O estado 3 e o pagamento 0 ficam fora das vendas e encerram a rechecagem.
 
 ## Forma de pagamento
 
@@ -297,17 +309,11 @@ antigo não é apresentado como resultado da consulta atual. O Controle registra
 separadamente quantos detalhes anteriores foram mantidos. A etapa de pedidos
 não repete o GET por CPF que já terminou em `404` ou erro nesta mesma execução;
 um pedido identificado na Weni ainda pode ser confirmado pelo endpoint por
-código. A taxa de falhas é avaliada após sublotes completos de até 100 CPFs,
-para que respostas `500` mais rápidas não distorçam a amostra. Se a taxa
-atingir o limite configurado, a carga é interrompida antes de gravar contatos
-e pedidos no Google Sheets.
+código. A taxa de falhas é acompanhada por lote, sem descartar os contatos e pedidos válidos por um percentual de erros individuais. Autenticação inválida, circuito aberto e falha estrutural continuam impedindo gravações inseguras.
 
-Se alguns CPFs ou consultas de pedido falharem abaixo desse limite, a
-execução é marcada `parcial` nas abas de status e controle e termina com
-código de saída `3`. O marco de sincronização incremental anterior permanece
-inalterado, de modo que esses contatos voltem a ser considerados na próxima
-execução. A nova tentativa pode repetir parte da consulta à Weni e da API
-FarmaLíder, pois o cache de clientes não armazena o payload do pedido.
+Falhas individuais concluem o Analytics como `parcial`, com código de saída `3`, preservando o marco incremental anterior para nova tentativa. Os dados validados são salvos. O índice em memória guarda snapshots suficientes do cadastro e do último pedido durante a execução; quando esse snapshot existe, consultar cliente e pedido não exige dois GETs individuais. Uma nova fase de aplicação mantém sua conferência da fonte; o estado persistente não transforma uma confirmação antiga em resposta atual.
+
+Na Recompra, o cache incremental seleciona contatos novos/alterados, prazos e retentativas por segmento; o cursor de alterações Weni não substitui a comparação com a base atual da API. A consulta geral ainda pode ser necessária em cada fase, mas os registros suficientes são indexados em vez de consultados individualmente. `ultimoPedido: null` explícito também é reaproveitado no PET. A carga completa conserva a validação de toda a base e o mesmo reaproveitamento. Consulte [Recompra](README%20RECOMPRA.md) e [relatório técnico](RELATORIO%20OTIMIZACAO%201.5.12.md).
 
 Essas medidas reduzem a carga e preservam informações. Elas podem reduzir
 erros causados por sobrecarga, mas o Swagger e os logs de status não comprovam
@@ -331,4 +337,12 @@ GET /api/Delivery/pedidos/cpf/{cpf}
 ```
 
 Filtros desejáveis: `inicio`, `fim`, `status`, `pagina` e `tamanhoPagina`. Essa rota é uma proposta de evolução, não uma integração atualmente implementada.
-<!-- NexoFlow 1.0 -->
+<!-- NexoFlow 1.5.15 -->
+
+### Respostas e pendências
+
+A resposta HTTP 200 passa por validação de JSON, CPF, proprietário e segmento. Lista vazia na consulta por CPF significa cliente não localizado nessa resposta; não comprova ausência histórica de compras. Resposta inválida ou segmento não comprovado fica pendente. Outro segmento não autoriza cadastro, pedido nem admissão na campanha atual. O Analytics resume os resultados por lote, sem repetir CPF por CPF.
+
+## Pedidos sem segmento ou explicitamente nulos
+
+Pedidos sem segmento comprovado são ignorados (`PEDIDO_SEGMENTO_INVALIDO_API`), sem gerar erro/pendência de consulta nem autorizar venda ou admissão. A listagem filtrada por segmento continua sendo evidência de seu próprio segmento. JSON `null` explícito no endpoint de pedido e `ultimoPedido: null` não reconstroem compra antiga. Uma resposta 404 pode usar o snapshot completo do mesmo pedido já confirmado no endpoint de cliente; não representa JSON `null` recebido com HTTP 200. Falhas de transporte e JSON malformado continuam sendo falhas reais.

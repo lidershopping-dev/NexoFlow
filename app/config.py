@@ -4,12 +4,15 @@ import os
 from pathlib import Path
 from typing import Final
 
+from runtime_profile import scoped_path
+
 BASE_DIR: Final = Path(__file__).resolve().parents[1]
 CREDENTIALS_DIR: Final = BASE_DIR / "credentials"
-LOG_DIR: Final = BASE_DIR / "logs"
+LOG_DIR: Final = BASE_DIR / scoped_path("logs")
 
 WENI_CONTACTS_API_URL: Final = "https://flows.weni.ai/api/v2/contacts.json"
 WENI_MESSAGES_API_URL: Final = "https://flows.weni.ai/api/v2/messages.json"
+WENI_EVENTS_API_URL: Final = "https://flows.weni.ai/api/v2/events.json"
 WENI_CONTACT_ACTIONS_API_URL: Final = (
     "https://flows.weni.ai/api/v2/contact_actions.json"
 )
@@ -20,7 +23,12 @@ WENI_API_URL: Final = WENI_CONTACTS_API_URL
 GOOGLE_CREDENTIALS_FILE: Final = CREDENTIALS_DIR / "google_credentials.json"
 
 PAGE_LIMIT: Final = 100
+# Agrupamento de exibição; não altera paginação nem tamanho de chamadas à API.
+WENI_PROGRESS_BATCH_SIZE: Final = 1000
+WENI_PROGRESS_INTERVAL_SECONDS: Final = 15.0
 REQUEST_TIMEOUT_SECONDS: Final = 60
+WENI_CONNECT_TIMEOUT_SECONDS: Final = 10
+WENI_READ_TIMEOUT_SECONDS: Final = 90
 SYNC_OVERLAP_MINUTES: Final = 5
 MAX_RETRIES: Final = 4
 
@@ -63,7 +71,10 @@ FARMALIDER_API_BASE_URL_PROXY: Final = "https://api.farmalider.net.br/farmalider
 FARMALIDER_API_BASE_URL_EXTERNAL: Final = (
     "https://api.farmalider.net.br:3200/farmalider"
 )
-FARMALIDER_REQUEST_TIMEOUT_SECONDS: Final = 60
+FARMALIDER_CONNECT_TIMEOUT_SECONDS: Final = 10
+FARMALIDER_REQUEST_TIMEOUT_SECONDS: Final = 90
+# A listagem reúne toda a base; consultas individuais mantêm 90 segundos.
+FARMALIDER_DIRECTORY_TIMEOUT_SECONDS: Final = 600
 FARMALIDER_MAX_RETRIES: Final = 4
 
 # Concorrência controlada da FarmaLíder.
@@ -80,8 +91,8 @@ FARMALIDER_RECOVERY_SERIAL_SUCCESSES: Final = 6
 FARMALIDER_RECOVERY_PARALLEL_SUCCESSES: Final = 12
 FARMALIDER_CIRCUIT_MIN_5XX: Final = 12
 FARMALIDER_CIRCUIT_MIN_DISTINCT_QUERIES: Final = 3
-FARMALIDER_BATCH_ERROR_ABORT_RATE: Final = 0.20
-FARMALIDER_BATCH_ERROR_ABORT_MIN_ERRORS: Final = 20
+FARMALIDER_BATCH_ERROR_WARN_RATE: Final = 0.20
+FARMALIDER_BATCH_ERROR_WARN_MIN_ERRORS: Final = 20
 FARMALIDER_SLOW_REQUEST_SECONDS: Final = 2.0
 
 # Google Sheets

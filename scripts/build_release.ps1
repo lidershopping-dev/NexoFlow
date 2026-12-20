@@ -1,9 +1,21 @@
 ﻿param(
-    [string]$Version = "1.0"
+    [string]$Version = "1.5.65",
+    [string]$CertificateThumbprint = "",
+    [switch]$RequireSignature
 )
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
+
+. (Join-Path $PSScriptRoot 'sign_release.ps1')
+$SigningCertificate = $null
+if ($CertificateThumbprint) {
+    $SigningCertificate = Get-NexoSigningCertificate -Thumbprint $CertificateThumbprint
+} elseif ($RequireSignature) {
+    throw 'Este build exige assinatura. Informe um certificado de código confiável já instalado no Windows.'
+} else {
+    Write-Warning 'Build sem assinatura Authenticode: não apresenta editor verificado e ainda pode gerar alertas de Windows/antivírus.'
+}
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $DistDir = Join-Path $RepoRoot "dist"
@@ -27,6 +39,8 @@ function Assert-PublicTrackedFiles {
         "configuracao/secrets_config.example_webhook.txt",
         "app/secrets_config.pyi",
         "credentials/coloque_a_credencial_google_aqui.txt",
+        "credentials/mcp/.gitignore",
+        "credentials/mcp/README.md",
         "logs/.gitkeep"
     )
     $privatePatterns = @(
@@ -71,8 +85,12 @@ function Copy-TrackedFiles {
         foreach ($relative in $tracked) {
             if (-not $relative) { continue }
             if ($relative -like "releases/*") { continue }
+            if ($relative -like "hub/*") { continue }
+            if ($relative -like "connectors/*") { continue }
+            if ($relative -like "prerequisites/*") { continue }
+            if ($relative -like "native_launcher/prebuilt/*") { continue }
             if ($relative -like ".github/*") { continue }
-            if ($relative -like "scripts/*" -and $relative -notin @("scripts/confirmar_revisao_weni.ps1", "scripts/resultado_carga_weni.ps1", "scripts/check_release_secrets.py", "scripts/build_documentation.py")) { continue }
+            if ($relative -like "scripts/*" -and $relative -notin @("scripts/reconhecer_rede.ps1", "scripts/confirmar_revisao_weni.ps1", "scripts/resultado_carga_weni.ps1", "scripts/check_release_secrets.py", "scripts/build_documentation.py")) { continue }
 
             $source = Join-Path $RepoRoot $relative
             if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { continue }
@@ -156,9 +174,10 @@ Write-Host "==> Compilando launchers com textos em português brasileiro"
 $LauncherDir = Join-Path $DistDir "launchers"
 New-Item -ItemType Directory -Force -Path $LauncherDir | Out-Null
 $launcherTargets = @(
+    @{ Name = "NexoFlow Noturno.exe"; Tag = "noturno"; Description = "NexoFlow Noturno — Weni, Analytics e Recompra sem confirmação humana" },
     @{ Name = "NexoFlow Analytics.exe"; Tag = "analytics"; Description = "NexoFlow Analytics — análise de dados" },
     @{ Name = "NexoFlow Weni.exe"; Tag = "updateweni"; Description = "NexoFlow Weni — atualização de contatos" },
-    @{ Name = "NexoFlow Recompra.exe"; Tag = "recompra"; Description = "NexoFlow Recompra — grupo FarmaLíder D+25" },
+    @{ Name = "NexoFlow Recompra.exe"; Tag = "recompra"; Description = "NexoFlow Recompra — FarmaLíder D+25 e Pets Líder D+30" },
     @{ Name = "NexoFlow Planilha.exe"; Tag = "planilha"; Description = "NexoFlow Planilha — cargas por planilhas" },
     @{ Name = "NexoFlow Terminal.exe"; Tag = "terminal"; Description = "NexoFlow Terminal — consultas e diagnóstico" },
     @{ Name = "NexoFlow Uninstall.exe"; Tag = "uninstall"; Description = "NexoFlow — desinstalação" }
@@ -171,7 +190,7 @@ try {
         $output = Join-Path $LauncherDir $target.Name
         & go build -trimpath -tags $target.Tag -ldflags "-s -w" -o $output ./native_launcher
         if ($LASTEXITCODE -ne 0) { throw "Falha ao compilar $($target.Name)" }
-        & (Join-Path $PSScriptRoot "embed_windows_version.ps1") -ExecutablePath $output -Description $target.Description
+        & (Join-Path $PSScriptRoot "embed_windows_version.ps1") -ExecutablePath $output -Description $target.Description -Version $Version
     }
 }
 finally {
@@ -196,6 +215,7 @@ foreach ($folder in @($ProjectRoot, $PayloadDir)) {
 # Um .ico ao lado do EXE não altera o ícone exibido pelo Explorer.
 # Cada launcher deve incorporar seu próprio RT_ICON + RT_GROUP_ICON.
 $launcherIcons = @(
+    @{ Executable = "NexoFlow Noturno.exe"; Icon = "NexoFlow_Noturno.ico" },
     @{ Executable = "NexoFlow Analytics.exe"; Icon = "NexoFlow.ico" },
     @{ Executable = "NexoFlow Weni.exe"; Icon = "NexoFlow_Weni.ico" },
     @{ Executable = "NexoFlow Recompra.exe"; Icon = "NexoFlow_Recompra.ico" },
@@ -220,13 +240,16 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "A auditoria dos arquivos empacotados falhou." }
 }
 finally { Pop-Location }
+# Recursos PE são finalizados antes da assinatura; hashes são calculados depois.
+if ($SigningCertificate) {
+    Invoke-NexoFolderSigning -Root $ProjectRoot -Certificate $SigningCertificate
+    Invoke-NexoFolderSigning -Root $PayloadDir -Certificate $SigningCertificate
+}
 Write-PayloadManifest -Payload $PayloadDir
 
 New-Item -ItemType Directory -Force -Path (Join-Path $SetupRoot "installer") | Out-Null
 Copy-Item -LiteralPath (Join-Path $RepoRoot "installer\install.ps1") -Destination (Join-Path $SetupRoot "installer\install.ps1") -Force
 
-New-Item -ItemType Directory -Force -Path (Join-Path $SetupRoot "prerequisites") | Out-Null
-Copy-Item -LiteralPath (Join-Path $RepoRoot "prerequisites\python-3.14.8-amd64.exe") -Destination (Join-Path $SetupRoot "prerequisites\python-3.14.8-amd64.exe") -Force
 
 $readme = @"
 NexoFlow $Version - SETUP
@@ -249,12 +272,10 @@ Não coloque credenciais dentro deste pacote.
 [IO.File]::WriteAllText((Join-Path $SetupRoot "LEIA-ME INSTALACAO.txt"), $readme, (New-Object Text.UTF8Encoding($false)))
 [IO.File]::WriteAllText((Join-Path $SetupRoot "SETUP VALIDADO.txt"), "NexoFlow $Version - Setup validado automaticamente em Windows para instalação, atualização e ausência do Uninstall opcional.", (New-Object Text.UTF8Encoding($false)))
 
-$signing = @'
-param()
-Write-Host "Assinatura Authenticode não automatizada neste pacote."
-Write-Host "Assine os executáveis somente quando houver certificado corporativo confiável."
-'@
-[IO.File]::WriteAllText((Join-Path $SetupRoot "Assinar Release.ps1"), $signing, (New-Object Text.UTF8Encoding($true)))
+$signingInfo = "Este pacote foi gerado pelo pipeline de build. Consulte docs/ASSINATURA WINDOWS.md. " +
+    "Assinatura: $(if ($SigningCertificate) { 'habilitada e verificada' } else { 'não configurada' }). " +
+    "Não modifique os EXEs após a publicação; isso invalida assinaturas e hashes."
+[IO.File]::WriteAllText((Join-Path $SetupRoot 'ASSINATURA.txt'), $signingInfo, (New-Object Text.UTF8Encoding($false)))
 
 Write-Host "==> Compilando launcher do Setup"
 Push-Location $RepoRoot
@@ -276,10 +297,21 @@ finally {
 Write-Host "==> Incorporando ícone próprio no NexoFlow Setup.exe"
 & (Join-Path $PSScriptRoot "embed_windows_version.ps1") `
     -ExecutablePath (Join-Path $SetupRoot "NexoFlow Setup.exe") `
-    -Description "NexoFlow — instalação e atualização"
+    -Description "NexoFlow — instalação e atualização" -Version $Version
 & (Join-Path $PSScriptRoot "embed_windows_icon.ps1") `
     -ExecutablePath (Join-Path $SetupRoot "NexoFlow Setup.exe") `
     -IconPath (Join-Path (Join-Path $RepoRoot "assets") "installer.ico")
+
+if ($SigningCertificate) {
+    # Payload já assinado: não alterar seus bytes depois do manifesto.
+    Invoke-NexoFolderSigning -Root (Join-Path $SetupRoot 'installer') -Certificate $SigningCertificate
+    Set-AuthenticodeSignature -LiteralPath (Join-Path $SetupRoot 'NexoFlow Setup.exe') `
+        -Certificate $SigningCertificate -HashAlgorithm SHA256 `
+        -TimestampServer 'https://timestamp.digicert.com' | Out-Null
+    Assert-NexoSignature -Path (Join-Path $SetupRoot 'NexoFlow Setup.exe') -Thumbprint $SigningCertificate.Thumbprint
+}
+& (Join-Path $PSScriptRoot 'test_release_security_windows.ps1') -SetupRoot $SetupRoot `
+    -ExpectedThumbprint $CertificateThumbprint
 
 Write-Host "==> Gerando checksums internos do Setup"
 Write-Checksums -Root $SetupRoot -OutputFile (Join-Path $SetupRoot "checksums SHA256.txt")
@@ -308,11 +340,44 @@ foreach ($item in @(
 }
 
 
+foreach ($relative in @("VERSION", "app/versioning.py", "app/sheets_continuation.py", "app/sheets_partitions.py", "app/sheets_provisioning.py", "app/run_sheets_continuation.py", "app/run_sheets_console.py", "app/dedup_partitions.py", "comandos/configurar_continuacoes.bat")) {
+    Assert-ZipEntry -ZipPath $SetupZip -EntryName "NexoFlow Setup/payload/$relative"
+    Assert-ZipEntry -ZipPath $ProjectZip -EntryName "NexoFlow/$relative"
+}
+foreach ($relative in @('app/bi_postgres_client.py', 'app/bi_postgres_contract.py', 'app/run_bi_postgres.py', 'integrations/bi_itens_publisher/Dockerfile', 'integrations/bi_itens_publisher/reader.py')) {
+    Assert-ZipEntry -ZipPath $ProjectZip -EntryName "NexoFlow/$relative"
+    Assert-ZipEntry -ZipPath $SetupZip -EntryName "NexoFlow Setup/payload/$relative"
+}
+
+foreach ($relative in @('app/meta_ads_client.py', 'app/meta_ads_settings.py', 'configuracao/meta_ads_credentials.example.json')) {
+    Assert-ZipEntry -ZipPath $SetupZip -EntryName "NexoFlow Setup/payload/$relative"
+    Assert-ZipEntry -ZipPath $ProjectZip -EntryName "NexoFlow/$relative"
+}
 Assert-ZipEntry -ZipPath $SetupZip -EntryName "NexoFlow Setup/NexoFlow Setup.exe"
 Assert-ZipEntry -ZipPath $SetupZip -EntryName "NexoFlow Setup/payload/payload manifest.json"
+Assert-ZipEntry -ZipPath $SetupZip -EntryName "NexoFlow Setup/payload/NexoFlow Noturno.exe"
+Assert-ZipEntry -ZipPath $ProjectZip -EntryName "NexoFlow/NexoFlow Noturno.exe"
+foreach ($relative in @('app/run_noturno_console.py','comandos/executar_noturno.bat')) {
+    Assert-ZipEntry -ZipPath $SetupZip -EntryName "NexoFlow Setup/payload/$relative"
+    Assert-ZipEntry -ZipPath $ProjectZip -EntryName "NexoFlow/$relative"
+}
 Assert-ZipEntry -ZipPath $SetupZip -EntryName "NexoFlow Setup/payload/NexoFlow Recompra.exe"
 Assert-ZipEntry -ZipPath $ProjectZip -EntryName "NexoFlow/NexoFlow Recompra.exe"
 Assert-ZipEntry -ZipPath $SetupZip -EntryName "NexoFlow Setup/payload/app/weni_update.py"
+Assert-ZipEntry -ZipPath $SetupZip -EntryName "NexoFlow Setup/payload/app/publication_receipt.py"
+Assert-ZipEntry -ZipPath $ProjectZip -EntryName "NexoFlow/app/publication_receipt.py"
+foreach ($module in @("weni_insights", "history_capacity", "history_conference", "history_exclusions", "history_publication", "history_reconciliation", "history_publish_cli", "history_sheets_transport", "history_snapshot", "order_history_sheets", "run_order_history", "meta_ads_native", "meta_ads_attribution", "meta_ads_model", "meta_ads_destinations", "meta_ads_sheets", "meta_ads_evidence", "run_meta_ads", "meta_events", "ad_attribution", "weni_dedup", "contact_dedup_guard", "dedup_io", "dedup_sheets", "dedup_bi", "recompra_lock", "recompra_review_audit", "farmalider_customers", "recompra_profiles", "recompra_cleanup", "runtime_profile", "recompra_group_audit")) {
+    Assert-ZipEntry -ZipPath $SetupZip -EntryName "NexoFlow Setup/payload/app/$module.py"
+    Assert-ZipEntry -ZipPath $ProjectZip -EntryName "NexoFlow/app/$module.py"
+}
+foreach ($command in @("limpar_cancelados_recompra.bat", "atualizar_recompra_pets.bat")) {
+    Assert-ZipEntry -ZipPath $SetupZip -EntryName "NexoFlow Setup/payload/comandos/$command"
+    Assert-ZipEntry -ZipPath $ProjectZip -EntryName "NexoFlow/comandos/$command"
+}
+foreach ($relative in @("integrations/datastudio/weni_daily.py", "docs/CONVERSAS DIARIAS WENI.md", "app/ds_backend/registry.json", "app/ds_backend/cache_schema.json", "app/ds_backend/adapter.py", "app/run_datastudio.py", "integrations/datastudio/002_backend.sql", "configuracao/datastudio/publicacao.example.json")) {
+    Assert-ZipEntry -ZipPath $SetupZip -EntryName "NexoFlow Setup/payload/$relative"
+    Assert-ZipEntry -ZipPath $ProjectZip -EntryName "NexoFlow/$relative"
+}
 Assert-ZipEntry -ZipPath $SetupZip -EntryName "NexoFlow Setup/payload/app/task_progress.py"
 Assert-ZipEntry -ZipPath $ProjectZip -EntryName "NexoFlow/app/task_progress.py"
 Assert-ZipEntry -ZipPath $SetupZip -EntryName "NexoFlow Setup/payload/app/observed_orders.py"
@@ -340,71 +405,43 @@ $shaLines = @(
 $releaseNotes = @"
 # NexoFlow $Version
 
-Distribuição oficial do **NexoFlow 1.0**.
+Aplicativos Windows para FarmaLíder e Pets Líder: integração Weni/API, clientes, pedidos, Recompra e Data Studio, com armazenamento em PostgreSQL da VPS ou Google Sheets conforme o perfil.
 
-O arquivo `NexoFlow-Setup-$Version.zip` contém o instalador do NexoFlow 1.0 e foi validado automaticamente em Windows para primeira instalação e atualização de uma instalação existente.
+O NexoFlow identifica pedidos registrados na API independentemente do canal de origem e retroalimenta a base de contatos Weni, inclusive para compras feitas por telefone ou fora da plataforma. O canal específico só é afirmado com evidência.
 
-Melhorias desta distribuição do NexoFlow 1.0:
-- tabelas comerciais para Looker Studio com histórico de vendas, KPIs e Curva ABC com cobertura de itens; tipos monetários corrigidos e migração financeira atômica;
-- check-up corrigido para a codificação padrão do Windows; escritas no Sheets reconciliam inclusões após timeout; validação de código, tipos e dependências antes da publicação;
-- Weni com ícone azul e ciano, contato e balão de conversa, seguindo a estética dos outros componentes do NexoFlow;
-- Recompra com ícone próprio de sacola e setas circulares; Planilha com ícone circular azul e ciano, proporção alinhada aos demais componentes, nos executáveis e atalhos;
-- desinstalação remove os atalhos oficiais de todos os componentes, incluindo Recompra, nos locais de instalação e nos desktops e menus atendidos pelo Setup;
-- CMD da Weni permanece aberto após conclusão, erro ou cancelamento, inclusive por outro launcher; fechar o aviso final ou pressionar ENTER não encerra a sessão; use EXIT para fechar;
-- progresso Weni a cada 2 segundos com barra de 0% a 100% por etapa, contatos/registros por segundo, tempo decorrido e previsão de término; auditoria JSONL mede bytes efetivamente gravados por segundo; consultas sem total conhecido mostram quantidade e velocidade;
-- o NexoFlow não inclui chaves, tokens ou credenciais; use suas próprias credenciais nas integrações, conforme SECURITY.md;
-- identificação e documentação padronizadas como NexoFlow 1.0, com os componentes Planilha e Recompra nos índices e instruções de assinatura e desinstalação alinhadas ao Setup;
-- recompra processa contatos durante a paginação, consulta a FarmaLíder com até quatro workers e cache limitado por execução, reduzindo leituras e gravações redundantes sem alterar a validação de identidade;
-- revisão de recompra expirada na virada do dia gera um novo dry-run uma vez no launcher e exige nova confirmação; se a aplicação já iniciou, interrompe e preserva o estado;
-- POSTs da recompra usam tentativa única para evitar repetição de inclusões com resposta incerta; GETs mantêm retentativas e o controle persistente continua protegendo os contatos;
-- recompra com grupo de 0 a 25 dias, revisão, controle persistente e proteção de referências; envio D+25 permanece na campanha Weni; confira docs/README RECOMPRA.md antes de habilitar;
-- cidade, estado, CEP, bairro e idade dos clientes da Weni na base e BI_Pedidos; CEP preservado como texto e datas de pedido mantidas;
-- interface e documentação em português brasileiro, com acentos e cedilha; CMD em UTF-8, PowerShell com BOM e executáveis recompilados com metadados pt-BR;
-- carga completa Weni 100% ou em partes mantém o CMD aguardando a revisão humana; cancelar ou falhar não aplica o snapshot e preserva o diagnóstico;
-- componente de confirmação incluído e validado no projeto completo e no Setup;
-- de-para de pagamento atualizado: 0 Cancelado; 1 Dinheiro; 2 Débito; 3 Crédito; 4 Ticket; 5 Pix por Link de Pagamento; 6 Pix no POS;
-- pagamento 0 cancela o pedido: forma de pagamento Cancelado e status 3 na Weni e no BI, preservando os códigos brutos da API na tabela de pedidos;
-- de-para de status atualizado: EmAberto=-2; PendenteDePagamento=-1; EmProcessamento=0; ProntoParaRota=4; EmTransito=1; Concluido=2; Cancelado=3;
-- vendas e ultima_compra consideram todos os estados documentados não cancelados (-2, -1, 0, 4, 1 e 2), com validação da API; cada carga do Analytics reconsulta por código os pedidos oficiais já observados somente nos últimos 20 dias, inclusive concluídos e cancelados nesse intervalo; pedidos mais antigos permanecem no histórico, e a consulta por CPF continua identificando compras novas;
-- diagnóstico seguro de proxy identifica autenticação 407, bloqueio de túnel 403, TLS, DNS, timeout e conexão recusada; resposta 400/404 da FarmaLíder não é apresentada como autenticação confirmada;
-- listas de pedido com leitura CSV preservam vírgulas e aspas nos nomes dos produtos, sem desalinhamento artificial na Weni e no Analytics;
-- códigos numéricos de pagamento não documentados são preservados e exibidos como não identificados, com o código recebido, sem inventar a forma de pagamento;
-- pagamento sem de-para aparece em INFO uma vez por código; resumo por código e progresso distinguem contatos com pedido validado de alterações propostas e gravadas;
-- preparação e auditoria continuam antes de qualquer gravação; listas realmente inconsistentes permanecem bloqueadas;
-- cooldown global e recuperação serial após falhas 5xx da FarmaLíder, com retorno gradual da concorrência e redução do intervalo quando a API se recupera;
-- HTTP 404 continua representando cliente não encontrado; HTTP 500 permanece uma falha da API;
-- zeros à esquerda são restaurados antes da validação quando os verificadores do CPF conferem; CPF válido dispensa comparação de identidade, e CPF inválido exige primeiro nome ou telefone local correspondente, ignorando +55 e DDD;
-- consultas por CPF que já falharam não são repetidas na mesma carga; dados previamente confirmados são preservados quando o CPF continua o mesmo;
-- cargas incompletas aparecem como parciais e preservam o marco incremental para uma nova tentativa;
+## Downloads
 
-- carga por planilhas de conversas e contatos com comandos nexo weni planilhas e nexo analytics planilhas, validação de identidade e revisão humana por destino;
-- cargas por planilha Weni e Analytics aguardam confirmação gráfica explícita, mesmo sem entrada de console; fechar o Bloco de Notas não encerra a espera;
-- pasta importacoes vazia incluída no Setup e no projeto completo, sem exports XLSX;
-- importacoes e seus arquivos sempre preservados na desinstalação, inclusive ao remover configurações, credenciais e logs;
-- backups anteriores com conteúdo diferente mantidos em historico_preservado, com validação SHA-256 antes de remover a instalação.
+- **NexoFlow-Setup-$Version.zip** — instalador recomendado para Windows.
+- **NexoFlow-$Version.zip** — projeto completo.
+- **SHA256SUMS-$Version.txt** — hashes dos dois pacotes.
 
-Principais garantias do Setup:
-- elevação UAC automática quando necessária;
-- rollback automático se uma atualização falhar;
-- NexoFlow Uninstall.exe opcional;
-- integridade SHA-256 dos componentes obrigatórios;
-- preservação de secrets_config.py, credentials e logs em atualizações.
+Extraia todo o ZIP do Setup e execute **NexoFlow Setup.exe**. A distribuição inclui Weni, Analytics, Planilha, Recompra, Terminal e Noturno. Escolha FarmaLíder ou Pets Líder ao abrir os aplicativos. Configure seus próprios tokens Weni e os destinos de cada perfil; os pacotes não incluem chaves ou tokens.
 
-Downloads:
-- NexoFlow-Setup-$Version.zip - instalador do NexoFlow 1.0;
-- NexoFlow-$Version.zip - projeto completo do NexoFlow 1.0;
-- SHA256SUMS-$Version.txt - hashes SHA-256.
+## Primeira execução
 
-Recursos incluídos:
-- NexoFlow Analytics;
-- NexoFlow Weni;
-- NexoFlow Terminal;
-- NexoFlow Planilha, com menu para Weni e Analytics, ícone próprio e atalhos;
-- integração Weni, FarmaLíder, Google Sheets e Looker Studio;
-- tratamento de pedidos, status, LGPD, canais e atribuição de anúncios.
+Siga a ordem: Weni completa → Planilha, se houver exports → Analytics completo → Recompra → Analytics incremental. Revise os relatórios e confirme as aplicações solicitadas. Confira a revisão publicada no NexoFlow Métricas. Para a rotina sem confirmações, use o atalho **NexoFlow Noturno** (EXE ou entrada em script validada, conforme disponibilidade); confira o resultado em `logs/noturno/` (Farma) ou `logs/PET/noturno/` (Pets). A Recompra usa pedido_data: Farma D+25 e Pets D+30.
+
+A arquitetura por perfis permite incluir novos departamentos e segmentos mediante registro, configuração e validação das integrações e regras próprias. Os perfis disponíveis nesta versão são FARMA e PET.
+
+## Nesta atualização
+
+FarmaLíder e Pets Líder publicam somente no PostgreSQL privado da VPS. Confira os resultados no NexoFlow Métricas. Se a instalação ainda estiver configurada para Sheets, ative a credencial PostgreSQL do perfil antes de retomar. Os atalhos de Planilha continuam aceitando os XLSX locais da Weni.
+
+Instale em Preserve e confira nexo versao. O Setup conserva configurações, credenciais, SQLite, logs, checkpoints e journals. Os ZIPs não incluem instalador Python nem dados comerciais. Não substitua módulos avulsos. A publicação do software não comprova recuperação ou homologação comercial e não executa cargas.
+
+[Guia Meta nativo](https://github.com/felipetelesbarbosa/NexoFlow/blob/main/docs/META%20ADS%20NATIVO.md) · [Planejamento Hub](https://github.com/felipetelesbarbosa/NexoFlow/blob/main/docs/planejamento/README.md)
+
+A compilação suporta assinatura Authenticode com certificado de código confiável, timestamp e validação antes dos hashes. Sem certificado configurado, o pacote permanece sem assinatura; isso não é uma aprovação do Windows nem do antivírus. Consulte `RELATORIO DE SEGURANCA.json` dentro do ZIP.
+
+A publicação é validada por testes no Windows, check-up e testes de instalação e atualização.
+
+[Instalação](https://github.com/felipetelesbarbosa/NexoFlow/blob/main/docs/README%20INSTALACAO.md) · [Guia de operação](https://github.com/felipetelesbarbosa/NexoFlow/blob/main/docs/Documentacao%20NexoFlow.md) · [Histórico de mudanças](https://github.com/felipetelesbarbosa/NexoFlow/blob/main/CHANGELOG.md)
 "@
 [IO.File]::WriteAllText((Join-Path $DistDir "release-notes.md"), $releaseNotes, (New-Object Text.UTF8Encoding($false)))
 
 Write-Host "==> Artefatos gerados"
 Get-ChildItem -LiteralPath $DistDir -File | Select-Object Name,Length
-# NexoFlow 1.0
+# NexoFlow 1.5.65
+
+Assert-ZipEntry -ZipPath $SetupZip -EntryName "NexoFlow Setup/payload/scripts/reconhecer_rede.ps1"
+Assert-ZipEntry -ZipPath $ProjectZip -EntryName "NexoFlow/scripts/reconhecer_rede.ps1"

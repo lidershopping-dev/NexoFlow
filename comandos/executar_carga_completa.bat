@@ -1,9 +1,14 @@
 @echo off
 chcp 65001 >nul
 setlocal EnableExtensions
+if not defined NEXOFLOW_NETWORK_SESSION set "NEXOFLOW_NETWORK_SESSION=bat-%RANDOM%-%RANDOM%-%RANDOM%-%RANDOM%"
 for %%I in ("%~dp0..") do set "NEXOFLOW_HOME=%%~fI"
 set "PYTHONPATH=%NEXOFLOW_HOME%;%NEXOFLOW_HOME%\app;%PYTHONPATH%"
 set "PYTHONIOENCODING=utf-8"
+set "PROFILE_LOG=logs"
+set "IMPORT_DIR=importacoes"
+if /i "%NEXOFLOW_PERFIL%"=="PET" set "PROFILE_LOG=logs\PET"
+if /i "%NEXOFLOW_PERFIL%"=="PET" set "IMPORT_DIR=importacoes\PET"
 cd /d "%NEXOFLOW_HOME%\"
 title NexoFlow Analytics - Carga Completa
 set "WORKFLOW_MODE="
@@ -70,8 +75,9 @@ set "FULL_SYNC_QUARTER="
 echo.
 echo Código de saída: %EXIT_CODE%
 if "%EXIT_CODE%"=="3" (
-    echo [AVISO] Sincronização parcial. A parte NÃO foi marcada como concluída.
-    echo Execute novamente a mesma parte depois de consultar logs\nexoflow.log.
+    echo [AVISO] Analytics concluiu com pendências. As gravações confirmadas foram preservadas.
+    echo Consulte o resumo para distinguir consultas FarmaLíder, etapa Meta Ads e o checkpoint de cada uma.
+    echo Revalide as pendências na próxima carga conforme o resumo em %PROFILE_LOG%\nexoflow.log.
 )
 if "%EXIT_CODE%"=="0" echo [OK] Carga concluída.
 if not defined WORKFLOW_MODE pause

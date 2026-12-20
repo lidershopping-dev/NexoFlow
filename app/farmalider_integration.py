@@ -5,6 +5,7 @@ import json
 from decimal import Decimal, InvalidOperation
 from typing import Any, cast
 
+from farmalider_customers import directory_for
 from pedido_utils import (
     business_order_datetime,
     effective_order_status_code,
@@ -14,10 +15,50 @@ from pedido_utils import (
     is_order_sale,
     serialize_pedido_products,
 )
+from runtime_profile import segment as active_segment
 
 
 def _text(value: Any) -> str:
     return "" if value is None else str(value).strip()
+
+
+NO_ORDER_API_STATUS = "SEM_PEDIDO_API"
+
+
+def explicit_no_order(payload: Any) -> bool:
+    """Null explícito é ausência; campo omitido não comprova ausência de pedido."""
+    return (
+        isinstance(payload, dict)
+        and "ultimoPedido" in payload
+        and payload["ultimoPedido"] is None
+    )
+
+
+def cpf_cadastro_status(value: Any) -> str:
+    """Separate absent/placeholding data from an official API rejection.
+
+    A populated, nonzero CPF with invalid check digits can still identify an
+    official customer when the existing name/phone guard confirms that person.
+    Only values that cannot be used as a CPF locator are rejected locally.
+    """
+    from analytics import normalize_cpf, normalize_value
+
+    while isinstance(value, dict) and "value" in value:
+        value = value["value"]
+    raw = normalize_value(value).strip()
+    if not raw:
+        return "CPF_NAO_INFORMADO"
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, str))
+        or not raw.isascii()
+        or any(char not in "0123456789.- \t\r\n" for char in raw)
+    ):
+        return "CPF_INVALIDO_CADASTRO"
+    cpf = normalize_cpf(value)
+    if not cpf or len(cpf) > 11 or not cpf.strip("0"):
+        return "CPF_INVALIDO_CADASTRO"
+    return ""
 
 
 def _positive_id(value: Any) -> str:
@@ -225,6 +266,7 @@ def select_cliente_response(
     api_cliente: Any,
     *,
     weni_identity: dict[str, Any] | None = None,
+    customer_directory: Any = None,
 ) -> tuple[tuple[str, str, str], dict[str, Any] | None]:
     """Select one official customer; invalid CPFs require a matching first name or local phone."""
     from analytics import is_valid_cpf, normalize_cpf
@@ -239,6 +281,10 @@ def select_cliente_response(
         return ("ERRO_RESPOSTA_CLIENTE_API", "", ""), None
     if not candidates:
         return ("CPF_NAO_ENCONTRADO", "", ""), None
+    if customer_directory is not None:
+        candidates, conflict = customer_directory.constrain(cpf, candidates)
+        if conflict:
+            return (conflict, "", ""), None
     checked = [
         (_cpf_customer_status(cpf, candidate["cliente"]), candidate)
         for candidate in candidates
@@ -268,10 +314,27 @@ def select_cliente_response(
             for result, candidate in eligible
             if _identity_matches(weni_identity or {}, candidate["cliente"])
         ]
+        indexed = (
+            customer_directory.candidates(cpf) if customer_directory is not None else []
+        )
+        if indexed:
+            eligible = [
+                (result, candidate)
+                for result, candidate in eligible
+                if any(
+                    _positive_id(record.get("id")) == result[1]
+                    and _identity_matches(weni_identity or {}, record)
+                    for record in indexed
+                )
+            ]
         if not eligible:
             return ("CPF_IDENTIDADE_DIVERGENTE", "", ""), None
     if len(eligible) != 1:
         return ("CPF_IDENTIDADE_AMBIGUA", "", ""), None
+    if explicit_no_order(eligible[0][1]):
+        # Sem pedido não há segmento do pedido a validar. A ausência não
+        # confirma vínculo cadastral com este perfil nem autoriza enriquecimento.
+        return (NO_ORDER_API_STATUS, "", ""), eligible[0][1]
     return eligible[0]
 
 
@@ -280,9 +343,13 @@ def cliente_link_status(
     api_cliente: Any,
     *,
     weni_identity: dict[str, Any] | None = None,
+    customer_directory: Any = None,
 ) -> tuple[str, str, str]:
     result, _ = select_cliente_response(
-        weni_cpf, api_cliente, weni_identity=weni_identity
+        weni_cpf,
+        api_cliente,
+        weni_identity=weni_identity,
+        customer_directory=customer_directory,
     )
     return result
 
@@ -355,8 +422,9 @@ def _failure(
     message: str,
 ) -> tuple[dict[str, str], list[dict[str, str]]]:
     order["status_confirmacao"] = status
-    order["status_validacao"] = "ERRO"
-    order["farmalider_erro"] = message
+    ignored = status in {"PEDIDO_SEGMENTO_INVALIDO_API", "PEDIDO_NAO_ENCONTRADO_API"}
+    order["status_validacao"] = "IGNORADO" if ignored else "ERRO"
+    order["farmalider_erro"] = "" if ignored else message
     return order, items
 
 
@@ -431,9 +499,24 @@ def apply_pedido_api_confirmation(
         return _failure(
             order, [], "PEDIDO_NAO_ENCONTRADO_API", "Pedido não encontrado na API."
         )
+    if isinstance(pedido_api, dict) and pedido_api.get("_nexoflow_no_order"):
+        return _failure(
+            order,
+            [],
+            "PEDIDO_NAO_ENCONTRADO_API",
+            "Pedido nulo na resposta oficial; ignorado.",
+        )
     if not isinstance(pedido_api, dict) or not isinstance(pedido_api.get("capa"), dict):
         return _failure(
             order, [], "ERRO_RESPOSTA_PEDIDO_API", "Resposta sem objeto capa."
+        )
+
+    if pedido_api.get("_nexoflow_invalid_segment"):
+        return _failure(
+            order,
+            [],
+            "PEDIDO_SEGMENTO_INVALIDO_API",
+            "Pedido sem segmento compatível comprovado; ignorado.",
         )
 
     capa = pedido_api["capa"]
@@ -743,6 +826,12 @@ def _ultimo_pedido_locator_id(fields: dict[str, Any]) -> str:
     if isinstance(raw, dict) and "value" in raw:
         raw = raw.get("value")
 
+    # Contrato FARMA: ID textual oficial; JSON legado continua compatível.
+    if isinstance(raw, (str, int)) and not isinstance(raw, bool):
+        text = str(raw).strip()
+        if text.isascii() and text.isdigit():
+            return _positive_id(text)
+
     payload: Any = raw
     if isinstance(raw, str):
         text = raw.strip()
@@ -792,6 +881,7 @@ def resolve_contact_order(
         FarmaliderAuthError,
         FarmaliderBadRequestError,
         FarmaliderError,
+        FarmaliderLookupError,
         FarmaliderUnavailableError,
     )
 
@@ -805,6 +895,14 @@ def resolve_contact_order(
 
     if farm_client is None:
         return None, []
+
+    if cpf_cadastro_status(fields.get("cpf")) == "CPF_INVALIDO_CADASTRO":
+        return _failure(
+            _empty_order(contact, captured_at),
+            [],
+            "CPF_INVALIDO_CADASTRO",
+            "CPF de cadastro inválido (zero ou formato não utilizável); nenhuma consulta enviada à API.",
+        )
 
     def fetch_pedido(order_id: str) -> dict[str, Any] | list[dict[str, Any]] | None:
         if not order_id:
@@ -856,8 +954,8 @@ def resolve_contact_order(
         expected_cliente_id: str = "",
     ) -> tuple[dict[str, str] | None, list[dict[str, str]]]:
         # pedido_id é um campo do próprio NexoFlow e tem precedência.
-        # ultimo_pedido vem de outra integração e é deliberadamente o último
-        # recurso para descobrir um ID que depois será validado via GET pedido.
+        # ultimo_pedido aceita JSON legado ou ID textual oficial. Continua sendo
+        # apenas o último localizador; a API precisa validar o pedido.
         tried: set[str] = set()
         for order_id, source in (
             (current_pedido_id, "FARMALIDER_PEDIDO_ID_WENI"),
@@ -893,6 +991,22 @@ def resolve_contact_order(
         "ERRO_RESPOSTA_CLIENTE_API",
         "CPF_NAO_INFORMADO_API",
     }
+    if cliente_lookup_status == NO_ORDER_API_STATUS:
+        return None, []
+    if cliente_lookup_status in {
+        "CPF_FORA_SEGMENTO_API",
+        "PEDIDO_SEGMENTO_INVALIDO_API",
+        "ERRO_SEGMENTO_NAO_CONFIRMADO_API",
+        "ERRO_JSON_CLIENTE_API",
+        "ERRO_RESPOSTA_CLIENTE_API",
+    }:
+        return _failure(
+            _empty_order(contact, captured_at),
+            [],
+            cliente_lookup_status,
+            "Vínculo com o segmento não confirmado nesta carga.",
+        )
+
     if invalid_cpf and cliente_lookup_status in identity_failure_statuses | {
         "ERRO_API",
         "CPF_NAO_ENCONTRADO",
@@ -952,6 +1066,13 @@ def resolve_contact_order(
             "CPF_REJEITADO_API",
             "Consulta de CPF rejeitada pela API (HTTP 400).",
         )
+    except FarmaliderLookupError as exc:
+        return _failure(
+            _empty_order(contact, captured_at),
+            [],
+            exc.code,
+            "Resposta oficial sem vínculo utilizável para o segmento atual.",
+        )
     except FarmaliderError:
         if invalid_cpf:
             order = _empty_order(contact, captured_at)
@@ -1000,8 +1121,13 @@ def resolve_contact_order(
         cpf,
         payload,
         weni_identity=weni_customer_identity(contact),
+        customer_directory=directory_for(farm_client),
     )
     status, confirmed_cliente_id, _ = result
+    if status == NO_ORDER_API_STATUS:
+        # Não consultar pedido_id/ultimo_pedido antigo para substituir o null
+        # oficial. Pedidos históricos permanecem no armazenamento existente.
+        return None, []
     if status not in {"CPF_CONFIRMADO", "CPF_INVALIDO_ENCONTRADO"}:
         # Resposta concreta com CPF divergente/cliente inválido é falha dura:
         # não tentamos contornar uma inconsistência de identidade.
@@ -1052,11 +1178,16 @@ def resolve_contact_order(
             "Último pedido pertence a outro cliente.",
         )
 
-    # O GET por CPF já é suficiente para montar o snapshot completo.
+    # CPF individual ou listagem oficial com cliente + pedido + itens.
     fallback_order = _empty_order(contact, captured_at)
     fallback_order["pedido_id"] = pedido_id
     fallback_order["farmalider_cliente_id"] = linked_id
-    fallback_order["origem_pedido"] = "FARMALIDER_CLIENTE_CPF" + (
+    source = "FARMALIDER_CLIENTE_CPF"
+    if payload and payload.get("_nexoflow_source") == (
+        "FARMALIDER_CLIENTES_" + active_segment()
+    ):
+        source = "FARMALIDER_CLIENTES_" + active_segment()
+    fallback_order["origem_pedido"] = source + (
         "_IDENTIDADE_VALIDADA" if invalid_cpf else ""
     )
     fallback_response = _pedido_from_cliente_payload(payload)
@@ -1088,11 +1219,20 @@ def resolve_contact_order(
                 )
         return fallback_order, fallback_items
 
+    if isinstance(response, dict) and response.get("_nexoflow_no_order"):
+        # JSON null explícito não reaviva o snapshot anterior.
+        return None, []
+
     if isinstance(response, dict):
         order = _empty_order(contact, captured_at)
         order["pedido_id"] = pedido_id
         order["farmalider_cliente_id"] = linked_id
-        order["origem_pedido"] = "FARMALIDER_PEDIDO_API" + (
+        source = "FARMALIDER_PEDIDO_API"
+        if response.get("_nexoflow_source") == (
+            "FARMALIDER_CLIENTES_" + active_segment()
+        ):
+            source = "FARMALIDER_CLIENTES_" + active_segment()
+        order["origem_pedido"] = source + (
             "_IDENTIDADE_VALIDADA" if invalid_cpf else ""
         )
         confirmed_order, confirmed_items = apply_pedido_api_confirmation(
@@ -1119,4 +1259,4 @@ def resolve_contact_order(
     return fallback_order, fallback_items
 
 
-# NexoFlow 1.0
+# NexoFlow 1.5.13

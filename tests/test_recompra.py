@@ -5,9 +5,11 @@ import tempfile
 import unittest
 from copy import deepcopy
 from datetime import datetime, timedelta
+from itertools import product
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from farmalider_client import FarmaliderError
 from recompra import (
     DAY_EXPRESSION,
     FIELDS,
@@ -24,6 +26,8 @@ from recompra import (
     validate_flow_guards,
     write_review,
 )
+from recompra_profiles import CANCEL_EXPRESSION
+from weni_client import WeniError
 from weni_update import (
     ContactUpdatePlan,
     GroupAction,
@@ -46,6 +50,10 @@ def fixture(
     days=25, *, order_id="100", grouped=False, marketing="", status="2", payment="3"
 ):
     dt = NOW - timedelta(days=days)
+    if days == 25:
+        # Admission fixtures model a still-future D+25 event. Past/equal
+        # deadlines are covered separately and must never authorize a POST.
+        dt += timedelta(minutes=1)
     contact = {
         "uuid": "u1",
         "name": "Cliente Sintético",
@@ -98,11 +106,11 @@ class RecompraRulesTests(unittest.TestCase):
         plan = propose(c, o, i, STRUCTURE, now=NOW)
         self.assertEqual(plan["action"], "add")
         self.assertNotIn("marketing_opt_in", plan["fields"])
-        self.assertNotIn("ultima_compra", plan["fields"])
+        self.assertEqual(plan["fields"]["ultimo_pedido"], o["pedido_id"])
         self.assertIn("pedido_data", plan["fields"])
         self.assertEqual(plan["fields"]["pedido_data"], o["data_hora"])
-        self.assertNotIn("ultimo_pedido", plan["fields"])
-        self.assertNotIn("ultimo_pedido", plan["guard"]["fields"])
+        self.assertEqual(plan["fields"]["ultimo_pedido"], o["pedido_id"])
+        self.assertIn("ultimo_pedido", plan["guard"]["fields"])
         self.assertEqual(json.loads(plan["purchase"]["snapshot"])["pedido_id"], "100")
 
     def test_all_recusals_and_group_opt_out_take_precedence(self):
@@ -162,7 +170,7 @@ class RecompraRulesTests(unittest.TestCase):
         self.assertEqual(p["order_id"], "200")
         self.assertFalse(p["due_today"])
 
-    def test_recompra_writes_only_date_and_products_not_analytics_fields(self):
+    def test_recompra_refreshes_campaign_identity_status_and_reference_only(self):
         c, o, i = fixture(0, order_id="200", grouped=True)
         c["fields"].update(
             {
@@ -173,10 +181,20 @@ class RecompraRulesTests(unittest.TestCase):
             }
         )
         p = propose(c, o, i, STRUCTURE, now=NOW)
-        self.assertEqual(set(p["fields"]), {"pedido_data", "pedido_produtos"})
+        self.assertEqual(
+            set(p["fields"]),
+            {
+                "pedido_data",
+                "pedido_produtos",
+                "pedido_id",
+                "pedido_status",
+                "pedido_forma_pagamento",
+                "ultimo_pedido",
+            },
+        )
         self.assertEqual(p["fields"]["pedido_data"], o["data_hora"])
         self.assertEqual(p["order_id"], "200")
-        self.assertNotIn("ultimo_pedido", p["guard"]["fields"])
+        self.assertIn("ultimo_pedido", p["guard"]["fields"])
 
     def test_incomplete_item_blocks_admission_and_order_writes(self):
         c, o, i = fixture(24, grouped=True)
@@ -186,13 +204,17 @@ class RecompraRulesTests(unittest.TestCase):
         self.assertEqual(p["action"], "remove")
         self.assertEqual(p["fields"], {})
 
-    def test_ultima_compra_is_ignored_even_when_it_conflicts(self):
+    def test_ultima_compra_does_not_drive_campaign_and_is_refreshed_from_official_order(
+        self,
+    ):
         c, o, i = fixture(24)
         c["fields"]["ultima_compra"] = (NOW + timedelta(days=10)).isoformat()
         p = propose(c, o, i, STRUCTURE, now=NOW)
         self.assertEqual(p["action"], "add")
-        self.assertNotIn("ultima_compra", p["fields"])
-        self.assertNotIn("ultima_compra", p["guard"]["fields"])
+        self.assertEqual(p["fields"]["ultimo_pedido"], o["pedido_id"])
+        self.assertEqual(
+            p["guard"]["fields"]["ultima_compra"], c["fields"]["ultima_compra"]
+        )
 
     def test_same_order_never_reenters_after_flow_removes_group(self):
         c, o, i = fixture(24)
@@ -220,6 +242,252 @@ class RecompraRulesTests(unittest.TestCase):
 
 
 class RecompraApplyTests(unittest.TestCase):
+    def test_isolated_query_failures_stay_pending_and_valid_contact_is_applied(self):
+        for failure, broken_first in product(
+            ("review", "weni", "farm", "response"), (True, False)
+        ):
+            with (
+                self.subTest(failure=failure, broken_first=broken_first),
+                tempfile.TemporaryDirectory() as temp,
+            ):
+                path = Path(temp) / "state.json"
+                audit = Path(temp) / "audit.jsonl"
+                state = load_state(path)
+                contacts, plans, orders = {}, [], {}
+                for uid in (
+                    ("broken", "healthy") if broken_first else ("healthy", "broken")
+                ):
+                    contact, order, items = fixture(24)
+                    contact["uuid"] = uid
+                    contacts[uid] = contact
+                    orders[uid] = (order, items)
+                    if uid == "broken" and failure == "review":
+                        contact["fields"]["pedido_status"] = "3"
+                        order, items = (
+                            {"status_confirmacao": "ERRO_ITENS_PEDIDO_API"},
+                            [],
+                        )
+                    plans.append(propose(contact, order, items, STRUCTURE, now=NOW))
+                review = make_review(plans, STRUCTURE, now=NOW, state=state)
+                original = deepcopy(review)
+                client = Mock()
+
+                def get_contact(*, uuid, failure=failure, contacts=contacts):
+                    if uuid == "broken" and failure == "weni":
+                        raise WeniError("Falha de leitura simulada")
+                    return deepcopy(contacts[uuid])
+
+                def resolve(contact, *args, failure=failure, orders=orders, **kwargs):
+                    if contact["uuid"] == "broken":
+                        if failure == "farm":
+                            raise FarmaliderError("Falha de consulta simulada")
+                        if failure == "response":
+                            return {"status_confirmacao": "ERRO_ITENS_PEDIDO_API"}, []
+                        self.fail(
+                            "O contato com erro na revisão não deve ser reconsultado no apply"
+                        )
+                    return deepcopy(orders[contact["uuid"]])
+
+                client.get_contact.side_effect = get_contact
+                client.update_contact_fields.side_effect = (
+                    lambda uid, fields, contacts=contacts: contacts[uid][
+                        "fields"
+                    ].update(fields)
+                )
+                client.contact_group_action.side_effect = (
+                    lambda uid, *, action, group, contacts=contacts: contacts[uid][
+                        "groups"
+                    ].append({"uuid": group, "name": GROUP})
+                )
+                with (
+                    patch("recompra.inspect_structure", return_value=STRUCTURE),
+                    patch("recompra.resolve_latest", side_effect=resolve),
+                ):
+                    result = apply_review(
+                        review,
+                        client,
+                        Mock(),
+                        state_path=path,
+                        audit_path=audit,
+                        now_fn=lambda: NOW,
+                    )
+                self.assertEqual(result, {"consultas_pendentes": 1, "aplicados": 1})
+                client.update_contact_fields.assert_called_once()
+                self.assertEqual(
+                    client.update_contact_fields.call_args.args[0], "healthy"
+                )
+                client.contact_group_action.assert_called_once_with(
+                    "healthy", action="add", group=STRUCTURE["group_uuid"]
+                )
+                saved = load_state(path)
+                self.assertNotIn("broken", saved["contacts"])
+                self.assertTrue(
+                    saved["contacts"]["healthy"]["orders"]["100"]["admitted"]
+                )
+                self.assertEqual(review, original)
+                events = [
+                    json.loads(line)
+                    for line in audit.read_text(encoding="utf-8").splitlines()
+                ]
+                self.assertIn(
+                    {"broken", "CONSULTA_PENDENTE"},
+                    [{event["contact_uuid"], event["status"]} for event in events],
+                )
+
+    def test_partial_report_is_scoped_to_execution_and_next_review_does_not_repeat_success(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_path, audit, report = (
+                root / "state.json",
+                root / "audit.jsonl",
+                root / "report.json",
+            )
+            contacts, orders, plans = {}, {}, []
+            for uid in ("query", "contact", "order", "healthy"):
+                contact, order, items = fixture(24)
+                contact["uuid"] = uid
+                contacts[uid] = contact
+                orders[uid] = (order, items)
+                plans.append(
+                    propose(
+                        contact,
+                        {"status_confirmacao": "ERRO_ITENS_PEDIDO_API"}
+                        if uid == "query"
+                        else order,
+                        [] if uid == "query" else items,
+                        STRUCTURE,
+                        now=NOW,
+                    )
+                )
+            contacts["contact"]["name"] = "Nome alterado depois da revisão"
+            orders["order"][0].update(pedido_id="101", pedido_chave="FARMALIDER:101")
+            original_review = make_review(
+                plans, STRUCTURE, now=NOW, state=load_state(state_path)
+            )
+            audit.write_text(
+                '{"status":"CONFLITO_CONTATO","contact_uuid":"older-private"}\n',
+                encoding="utf-8",
+            )
+            client = Mock()
+            client.get_contact.side_effect = lambda *, uuid: deepcopy(contacts[uuid])
+            client.update_contact_fields.side_effect = lambda uid, fields: contacts[
+                uid
+            ]["fields"].update(fields)
+            client.contact_group_action.side_effect = lambda uid, *, action, group: (
+                contacts[uid]["groups"].append({"uuid": group, "name": GROUP})
+            )
+
+            def resolve(contact, *args, **kwargs):
+                return deepcopy(orders[contact["uuid"]])
+
+            with (
+                patch("recompra.inspect_structure", return_value=STRUCTURE),
+                patch("recompra.resolve_latest", side_effect=resolve),
+            ):
+                result = apply_review(
+                    original_review,
+                    client,
+                    Mock(),
+                    state_path=state_path,
+                    audit_path=audit,
+                    pending_report_path=report,
+                    now_fn=lambda: NOW,
+                )
+                self.assertEqual(
+                    result, {"consultas_pendentes": 1, "conflitos": 2, "aplicados": 1}
+                )
+                payload = json.loads(report.read_text(encoding="utf-8"))
+                self.assertTrue(payload["aplicacao_concluida"])
+                self.assertEqual(payload["resultado"], result)
+                self.assertEqual(
+                    payload["pendencias_por_motivo"],
+                    {
+                        "CONSULTA_PENDENTE": 1,
+                        "CONFLITO_CONTATO": 1,
+                        "CONFLITO_PEDIDO_OU_DIA": 1,
+                    },
+                )
+                self.assertEqual(len(payload["pendencias"]), 3)
+                self.assertTrue(
+                    all(
+                        p["execution_id"] == payload["execution_id"] and p["at"]
+                        for p in payload["pendencias"]
+                    )
+                )
+                by_uid = {p["contact_uuid"]: p for p in payload["pendencias"]}
+                self.assertEqual(
+                    by_uid["query"]["motivos_consulta"], {"ERRO_ITENS_PEDIDO_API": 1}
+                )
+                self.assertIn("name", by_uid["contact"]["changed_sections"])
+                self.assertIn("order_id", by_uid["order"]["changed_sections"])
+                text = report.read_text(encoding="utf-8")
+                for private_value in (
+                    "older-private",
+                    "52998224725",
+                    "Nome alterado depois da revisão",
+                    "tel:+5591",
+                ):
+                    self.assertNotIn(private_value, text)
+                self.assertEqual(client.contact_group_action.call_count, 1)
+                next_review = make_review(
+                    [
+                        propose(
+                            contact,
+                            *orders[uid],
+                            STRUCTURE,
+                            saved=load_state(state_path)["contacts"].get(uid),
+                            now=NOW,
+                        )
+                        for uid, contact in contacts.items()
+                    ],
+                    STRUCTURE,
+                    now=NOW,
+                    state=load_state(state_path),
+                )
+                followup = apply_review(
+                    next_review,
+                    client,
+                    Mock(),
+                    state_path=state_path,
+                    audit_path=audit,
+                    pending_report_path=report,
+                    now_fn=lambda: NOW,
+                )
+                self.assertEqual(followup, {"aplicados": 3, "sem_mudanca": 1})
+                self.assertEqual(client.contact_group_action.call_count, 4)
+                self.assertEqual(
+                    json.loads(report.read_text(encoding="utf-8"))["pendencias"], []
+                )
+
+    def test_failed_pending_audit_stops_before_applying_other_contacts(self):
+        bad, _, _ = fixture(24)
+        good, order, items = fixture(24)
+        good["uuid"] = "healthy"
+        plans = [
+            propose(bad, {"status_confirmacao": "ERRO_API"}, [], STRUCTURE, now=NOW),
+            propose(good, order, items, STRUCTURE, now=NOW),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.json"
+            review = make_review(plans, STRUCTURE, now=NOW, state=load_state(path))
+            client = Mock()
+            with (
+                patch("recompra.inspect_structure", return_value=STRUCTURE),
+                patch(
+                    "recompra.append_audit",
+                    side_effect=PermissionError("Falha local simulada"),
+                ),
+                self.assertRaises(PermissionError),
+            ):
+                apply_review(
+                    review, client, Mock(), state_path=path, now_fn=lambda: NOW
+                )
+            client.get_contact.assert_not_called()
+            client.update_contact_fields.assert_not_called()
+            client.contact_group_action.assert_not_called()
+
     def execute(self, c, o, i, *, failure=False, changed=False, clock=None):
         now = clock or (lambda: NOW)
         temp = tempfile.TemporaryDirectory()
@@ -413,7 +681,7 @@ class RecompraIntegrationTests(unittest.TestCase):
         self,
     ):
         c, o, i = fixture()
-        c["fields"]["cpf"] = "0"
+        c["fields"]["cpf"] = "123"
         cache = {}
         farm = Mock()
         farm.get_cliente_by_cpf.return_value = {"clientes": []}
@@ -446,6 +714,7 @@ class RecompraIntegrationTests(unittest.TestCase):
             (REFUSAL_EXPRESSION, "has_phrase", ["MKT_RECUSADO"], False),
             (DAY_EXPRESSION, "has_phrase", ["D25_OK"], True),
             ("@fields.pedido_produtos", "has_text", [], True),
+            (CANCEL_EXPRESSION, "has_phrase", ["CANCELADO"], False),
         ]
         for index, (operand, kind, args, accept) in enumerate(specs):
             nodes.append(
@@ -481,7 +750,7 @@ class RecompraIntegrationTests(unittest.TestCase):
             )
         nodes.append(
             {
-                "uuid": "4",
+                "uuid": "5",
                 "actions": [
                     {
                         "type": "send_msg",
@@ -645,10 +914,21 @@ class RecompraRuntimeDiagnosticsTests(unittest.TestCase):
         baseline = propose(contact, order, items, STRUCTURE, now=NOW)
         contact["fields"]["ultimo_pedido"] = "{JSON INVÁLIDO " + "X" * 2000
         amended = propose(contact, order, items, STRUCTURE, now=NOW)
-        self.assertEqual(amended, baseline)
-        self.assertEqual(FIELDS, {"pedido_data", "pedido_produtos"})
-        self.assertNotIn("ultimo_pedido", amended["guard"]["fields"])
-        self.assertNotIn("ultimo_pedido", amended["fields"])
+        self.assertEqual(amended["fields"], baseline["fields"])
+        self.assertEqual(amended["action"], baseline["action"])
+        self.assertEqual(
+            FIELDS,
+            {
+                "pedido_data",
+                "pedido_produtos",
+                "pedido_id",
+                "pedido_status",
+                "pedido_forma_pagamento",
+                "ultimo_pedido",
+            },
+        )
+        self.assertIn("ultimo_pedido", amended["guard"]["fields"])
+        self.assertEqual(amended["fields"]["ultimo_pedido"], order["pedido_id"])
 
     def test_ultimo_pedido_change_between_gets_does_not_block_admission(self):
         from recompra import apply_review
@@ -688,12 +968,8 @@ class RecompraRuntimeDiagnosticsTests(unittest.TestCase):
                 audit_path=self.audit_path,
                 now_fn=lambda: NOW,
             )
-        self.assertEqual(result["aplicados"], 1)
-        weni.contact_group_action.assert_called_once()
-        self.assertNotIn("ultimo_pedido", weni.update_contact_fields.call_args.args[1])
-        self.assertTrue(
-            load_state(self.state_path)["contacts"]["u1"]["orders"]["100"]["admitted"]
-        )
+        self.assertEqual(result["conflitos"], 1)
+        weni.contact_group_action.assert_not_called()
 
     def test_order_resolver_does_not_pass_ultimo_pedido_to_reused_service(self):
         contact, order, items = fixture(24)

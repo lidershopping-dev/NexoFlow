@@ -1,0 +1,38 @@
+name: Validar contexto e governança
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'AGENTS.md'
+      - 'CLAUDE.md'
+      - 'GEMINI.md'
+      - '.cursor/rules/**'
+      - '.windsurfrules'
+      - 'docs/**'
+      - 'scripts/validar_contexto_ia.py'
+      - 'tests/test_governanca_ia.py'
+      - '.github/workflows/governanca.yml'
+  pull_request:
+    paths:
+      - 'AGENTS.md'
+      - 'CLAUDE.md'
+      - 'GEMINI.md'
+      - '.cursor/rules/**'
+      - '.windsurfrules'
+      - 'docs/**'
+      - 'scripts/validar_contexto_ia.py'
+      - 'tests/test_governanca_ia.py'
+      - '.github/workflows/governanca.yml'
+permissions:
+  contents: read
+jobs:
+  contexto:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - run: python scripts/validar_contexto_ia.py
+      - run: python -m unittest discover -s tests -t . -p test_governanca_ia.py

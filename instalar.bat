@@ -1,5 +1,6 @@
 @echo off
 chcp 65001 >nul
+rem Preparar o ambiente Python e instalar as dependências.
 setlocal EnableExtensions
 for %%I in ("%~dp0") do set "NEXOFLOW_HOME=%%~fI"
 set "PYTHONPATH=%NEXOFLOW_HOME%;%NEXOFLOW_HOME%\app;%PYTHONPATH%"
@@ -96,21 +97,20 @@ echo.
 echo Verificando configuração do proxy...
 if exist "secrets_config.py" (
     echo secrets_config.py encontrado.
+) else if defined NEXOFLOW_SETUP_NETWORK_CONFIG (
+    echo Usando a configuração de rede temporária do Setup.
 ) else (
     echo [AVISO] secrets_config.py não foi encontrado.
-    echo O pip tentará usar conexão direta.
-    echo Se estiver na rede da empresa e o proxy exigir autenticação,
-    echo configure secrets_config.py e execute novamente.
+    echo A conexão direta exige que a opção de rede pessoal esteja selecionada.
+    echo Na rede da empresa, forneça a configuração do proxy no Setup.
     echo.
 )
 
-echo Atualizando pip...
-".venv\Scripts\python.exe" app\run_pip.py install --upgrade pip
-if errorlevel 1 goto :erro_proxy
+echo Mantendo o pip fornecido pelo ambiente Python; sem atualização automática.
 
 echo.
-echo Instalando dependências...
-".venv\Scripts\python.exe" app\run_pip.py install -r requirements.txt
+echo Instalando dependências do NexoFlow e ferramentas do check-up...
+".venv\Scripts\python.exe" app\run_pip.py install "setuptools>=77" wheel -r requirements.txt
 if errorlevel 1 goto :erro_proxy
 
 echo.
@@ -121,7 +121,7 @@ echo.
 if not defined NEXOFLOW_INSTALLER (
     echo Próximos passos:
     echo 1. Verifique secrets_config.py
-    echo 2. Verifique credentials\google_credentials.json
+    echo 2. Verifique credentials\datastudio\SEGMENTO\AMBIENTE\publicacao.json
     echo 3. Execute comandos\check-up.bat
     echo 4. Execute comandos\testar_conexoes.bat
     echo.
@@ -135,8 +135,8 @@ echo ==============================================
 echo [ERRO] Falha ao instalar dependências.
 echo ==============================================
 echo.
-echo Se apareceu "407 Proxy Authentication Required", verifique
-echo secrets_config.py e as configurações PROXY_MODE/PROXY_USER/PROXY_PASSWORD.
+echo Se o código indicar 407, confira as credenciais do proxy com a TI.
+echo Se indicar TLS_CERTIFICADO, confira a CA corporativa aprovada.
 echo.
 if not defined NEXOFLOW_INSTALLER pause
 exit /b 1

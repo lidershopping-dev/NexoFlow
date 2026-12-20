@@ -3,6 +3,9 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from project_paths import launcher_path, launcher_version
+from versioning import windows_version
+
 ROOT = Path(__file__).resolve().parents[1]
 
 ERRORS: list[str] = []
@@ -243,7 +246,7 @@ def check_farmalider_runtime() -> None:
         )
     else:
         ok(
-            "Carga reconhece troca direta/proxy em Weni, FarmaLíder e "
+            "Verificação do código: a carga reconhece troca direta/proxy em Weni, FarmaLíder e "
             "Google Sheets e repete a operação em andamento."
         )
 
@@ -307,7 +310,7 @@ def check_farmalider_runtime() -> None:
         "FARMALIDER_MAX_WORKERS",
         "FARMALIDER_PARALLEL_MIN_CPFS",
         "FARMALIDER_BATCH_SIZE",
-        "FARMALIDER_BATCH_ERROR_ABORT_RATE",
+        "FARMALIDER_BATCH_ERROR_WARN_RATE",
     ]
     missing_main = [item for item in required_main_parts if item not in main_text]
     if missing_main:
@@ -316,7 +319,7 @@ def check_farmalider_runtime() -> None:
             + ", ".join(missing_main)
         )
     else:
-        ok("Processamento de CPF usa concorrência controlada e circuit breaker.")
+        ok("Processamento de CPF usa concorrência controlada e pendências por lote.")
 
     tests = read("tests/test_current_integration.py")
     hardcoded_operational_test = re.search(
@@ -350,20 +353,27 @@ def check_farmalider_runtime() -> None:
     quiet_runner = read("app/run_checkup_tests.py")
     required_quiet_runner = [
         "app/run_checkup_tests.py",
+        "def operational_checkup(",
+        "def development_tests(",
+        '"--development-tests"',
+        "if args.development_tests:",
+        "return operational_checkup(",
         "logging.disable(logging.CRITICAL)",
         'warnings.simplefilter("ignore")',
-        "TextTestRunner(verbosity=0)",
+        "TextTestRunner(verbosity=0, buffer=True)",
         "result.wasSuccessful()",
     ]
     quiet_source = checkup + "\n" + quiet_runner
     missing_quiet = [item for item in required_quiet_runner if item not in quiet_source]
     if missing_quiet:
         fail(
-            "Check-up não está usando o runner silencioso de testes: "
+            "Check-up não mantém a separação operacional/desenvolvimento: "
             + ", ".join(missing_quiet)
         )
     else:
-        ok("Check-up oculta ruído esperado dos mocks e mantém falhas reais visíveis.")
+        ok(
+            "Check-up local separado da suíte completa; falhas de desenvolvimento continuam visíveis."
+        )
 
     active_docs = ["README.md", "docs/README VSCODE.md"]
     stale_docs: list[str] = []
@@ -477,7 +487,7 @@ def check_google_sheets_retry_if_configured() -> None:
         fail("Proteção de escrita do Google Sheets incompleta: " + ", ".join(missing))
     else:
         ok(
-            "Google Sheets protegido com timeout/retry de leitura, "
+            "Verificação do código do conector Google Sheets: timeout/retry de leitura, "
             "retry de escrita e otimizações de carga."
         )
 
@@ -500,12 +510,12 @@ def check_google_sheets_retry_if_configured() -> None:
     ]
     if missing_observability:
         fail(
-            "Google Sheets não contém observabilidade/resiliência do NexoFlow 1.0: "
+            "Google Sheets não contém observabilidade/resiliência do NexoFlow: "
             + ", ".join(missing_observability)
         )
     else:
         ok(
-            "Google Sheets informa progresso de carga e retries recuperados "
+            "O código do conector Google Sheets informa progresso de carga e retries recuperados "
             "sem períodos silenciosos longos."
         )
 
@@ -560,20 +570,17 @@ def check_google_sheets_retry_if_configured() -> None:
     )
     missing_bi = [item for item in bi_required if item not in bi_source]
     if missing_bi:
-        fail("Camada BI/Looker Studio 1.0 incompleta: " + ", ".join(missing_bi))
+        fail("Camada BI/Data Studio incompleta: " + ", ".join(missing_bi))
     else:
         ok(
-            "Camada BI/Looker Studio contém as tabelas operacionais e comerciais, com tipos numéricos, cobertura de itens e migração financeira atômica."
+            "Camada BI/Data Studio contém as tabelas operacionais e comerciais, com tipos numéricos, cobertura de itens e migração financeira atômica."
         )
 
     diagnostico_text = read("app/diagnostico.py")
-    if "validate_structure=True" not in diagnostico_text:
-        fail(
-            "app/diagnostico.py deve forçar validação completa da estrutura "
-            "do Google Sheets."
-        )
+    if "Client.from_settings(secrets)" not in diagnostico_text:
+        fail("O diagnóstico deve conferir o contrato da API PostgreSQL do perfil.")
     else:
-        ok("Diagnóstico força validação completa da estrutura do Sheets.")
+        ok("Diagnóstico confere o contrato PostgreSQL do perfil.")
 
 
 def check_windows_lifecycle() -> None:
@@ -606,7 +613,13 @@ def check_windows_lifecycle() -> None:
         "docs/Documentacao NexoFlow.html",
         "docs/ASSINATURA WINDOWS.md",
     ]
-    missing = [name for name in required if not (ROOT / name).exists()]
+    missing = [
+        name
+        for name in required
+        if not (
+            launcher_path(ROOT, name) if name.endswith(".exe") else ROOT / name
+        ).exists()
+    ]
     if missing:
         fail("Ciclo Windows incompleto: " + ", ".join(missing))
         return
@@ -646,9 +659,9 @@ def check_windows_lifecycle() -> None:
         return
     ok("Arquivos BAT usam codificação compatível com cmd.exe, sem UTF-8 BOM inicial.")
 
-    launcher_bytes = (ROOT / "NexoFlow Analytics.exe").read_bytes()
-    update_launcher_bytes = (ROOT / "NexoFlow Weni.exe").read_bytes()
-    terminal_bytes = (ROOT / "NexoFlow Terminal.exe").read_bytes()
+    launcher_bytes = (launcher_path(ROOT, "NexoFlow Analytics.exe")).read_bytes()
+    update_launcher_bytes = (launcher_path(ROOT, "NexoFlow Weni.exe")).read_bytes()
+    terminal_bytes = (launcher_path(ROOT, "NexoFlow Terminal.exe")).read_bytes()
     if (
         not launcher_bytes.startswith(b"MZ")
         or not update_launcher_bytes.startswith(b"MZ")
@@ -663,11 +676,11 @@ def check_windows_lifecycle() -> None:
     elif b"comandos/atualizar_weni.bat" not in update_launcher_bytes:
         fail("NexoFlow Weni.exe não aponta para atualizar_weni.bat.")
     elif any(
-        b"NexoFlowNativeLauncher=1.0" not in data
+        b"NexoFlowNativeLauncher=1.5" not in data
         for data in (launcher_bytes, update_launcher_bytes, terminal_bytes)
     ):
         fail(
-            "Launchers Windows não possuem a revisão nativa de segurança do NexoFlow 1.0."
+            "Launchers Windows não possuem a revisão nativa de segurança do NexoFlow."
         )
     elif any(
         b"CreateProcessW" not in data
@@ -717,43 +730,50 @@ def check_windows_lifecycle() -> None:
 
     version_markers = [
         "Grupo Líder".encode("utf-16le"),
-        "1.0.0".encode("utf-16le"),
+        windows_version(launcher_version(ROOT, "NexoFlow Analytics.exe")).encode("utf-16le"),
         "ProductVersion".encode("utf-16le"),
         "FileDescription".encode("utf-16le"),
     ]
     if any(marker not in launcher_bytes for marker in version_markers):
-        fail("Executável Analytics não contém VERSIONINFO completo do NexoFlow 1.0.")
+        fail("Executável Analytics não contém VERSIONINFO completo do NexoFlow.")
         return
+    version_markers[1] = windows_version(
+        launcher_version(ROOT, "NexoFlow Weni.exe")
+    ).encode("utf-16le")
     if any(marker not in update_launcher_bytes for marker in version_markers):
         fail(
-            "Executável NexoFlow Weni não contém VERSIONINFO completo do NexoFlow 1.0."
+            "Executável NexoFlow Weni não contém VERSIONINFO completo do NexoFlow."
         )
         return
+    version_markers[1] = windows_version(
+        launcher_version(ROOT, "NexoFlow Terminal.exe")
+    ).encode("utf-16le")
     if any(marker not in terminal_bytes for marker in version_markers):
         fail(
-            "Executável NexoFlow Terminal não contém VERSIONINFO completo do NexoFlow 1.0."
+            "Executável NexoFlow Terminal não contém VERSIONINFO completo do NexoFlow."
         )
         return
     ok(
         "Executáveis Windows operacionais possuem VERSIONINFO de produto/empresa/versão."
     )
 
-    optional_uninstaller = ROOT / "NexoFlow Uninstall.exe"
+    optional_uninstaller = launcher_path(ROOT, "NexoFlow Uninstall.exe")
     if optional_uninstaller.exists():
         optional_bytes = optional_uninstaller.read_bytes()
         if not optional_bytes.startswith(b"MZ"):
             fail("NexoFlow Uninstall.exe opcional não possui cabeçalho PE/MZ.")
             return
-        if b"NexoFlowNativeLauncher=1.0" not in optional_bytes:
+        if b"NexoFlowNativeLauncher=1.5" not in optional_bytes:
             fail(
-                "NexoFlow Uninstall.exe opcional não está identificado como NexoFlow 1.0."
+                "NexoFlow Uninstall.exe opcional não está identificado como NexoFlow."
             )
             return
-        if "1.0.0.0".encode("utf-16le") not in optional_bytes:
-            fail("NexoFlow Uninstall.exe opcional não contém VERSIONINFO 1.0.0.0.")
+        expected_version = windows_version(launcher_version(ROOT, "NexoFlow Uninstall.exe"))
+        if expected_version.encode("utf-16le") not in optional_bytes:
+            fail(f"NexoFlow Uninstall.exe opcional não contém VERSIONINFO {expected_version}.")
             return
         ok(
-            "NexoFlow Uninstall.exe opcional está presente e identificado como release 1.0."
+            "NexoFlow Uninstall.exe opcional está presente e identificado como versão esperada."
         )
     else:
         ok(
@@ -835,7 +855,7 @@ def check_windows_lifecycle() -> None:
     ]:
         if required_text not in install:
             fail(
-                f"Setup 1.0 não contém a proteção/diagnóstico obrigatório: {required_text}"
+                f"Setup 1.5 não contém a proteção/diagnóstico obrigatório: {required_text}"
             )
             return
     setup_source = read("native_launcher/setup.go")
@@ -873,7 +893,8 @@ def check_windows_lifecycle() -> None:
         "NexoFlow Uninstall.exe",
         "OptionalUninstallerValidated",
         "Como ele é opcional, o Setup continuará normalmente",
-        "Where-Object { $_.Name -notin @('payload manifest.json','NexoFlow Uninstall.exe') }",
+        "function Copy-ProgramPayload",
+        "if ($entry.Name -in @('payload manifest.json', 'NexoFlow Uninstall.exe', 'NexoFlow Noturno.exe')) { continue }",
     ]:
         if required_text not in install:
             fail(
@@ -885,6 +906,17 @@ def check_windows_lifecycle() -> None:
             "NexoFlow Uninstall.exe não pode fazer parte da validação obrigatória no destino."
         )
         return
+    for required_text in (
+        "function Restore-MissingPrivateData",
+        "Stage-ExistingInstall -Mode $selectedMode",
+        "Copy-ProgramPayload -Mode $selectedMode",
+        "-KeepExistingData:($selectedMode -eq 'Preserve')",
+        "if ($script:PreservedDataInPlace -and (Test-PrivateInstallEntry $entry.Name)) { continue }",
+        "if ($script:PreservedInstallNames -contains $top) { continue }",
+    ):
+        if required_text not in install:
+            fail(f"Setup não preserva dados locais no modo de atualização: {required_text}")
+            return
     ok(
         "NexoFlow Uninstall.exe é distribuído opcionalmente e não reprova Setup/check-up quando bloqueado por antivírus/EDR."
     )
@@ -1022,15 +1054,15 @@ def check_windows_lifecycle() -> None:
         return
     ok("NexoFlow Terminal prepara proxy e ambiente local sem expor tokens de API.")
 
-    update_launcher = (ROOT / "NexoFlow Weni.exe").read_bytes()
-    if b"NexoFlowWeniIconRevision=1.0" not in update_launcher:
+    update_launcher = (launcher_path(ROOT, "NexoFlow Weni.exe")).read_bytes()
+    if b"NexoFlowWeniIconRevision=1.5" not in update_launcher:
         fail(
-            "Executável NexoFlow Weni não contém a revisão binária de ícone do NexoFlow 1.0."
+            "Executável NexoFlow Weni não contém a revisão binária de ícone do NexoFlow."
         )
         return
-    if b"NexoFlowTerminalIconRevision=1.0" not in terminal_bytes:
+    if b"NexoFlowTerminalIconRevision=1.5" not in terminal_bytes:
         fail(
-            "Executável NexoFlow Terminal não contém a revisão binária de ícone do NexoFlow 1.0."
+            "Executável NexoFlow Terminal não contém a revisão binária de ícone do NexoFlow."
         )
         return
     update_icon_images = ico_images(ROOT / "assets" / "NexoFlow_Weni.ico")
@@ -1063,11 +1095,11 @@ def check_windows_lifecycle() -> None:
         or "SHChangeNotify" not in install
         or "-ClearIconCache" not in install
         or "-show" not in install
-        or "Refresh-NexoFlowIconCache -Executables @($appExe, $updateExe, $recompraExe, $terminalExe, $planilhaExe, $uninstallExe)"
+        or "Refresh-NexoFlowIconCache -Executables @($appExe, $updateExe, $recompraExe, $terminalExe, $planilhaExe, $uninstallExe, $nightExe)"
         not in install
     ):
         fail(
-            "Instalador precisa invalidar/recarregar os ícones do Windows após instalar Analytics, Weni, Terminal, Planilha e Uninstall."
+            "Instalador precisa invalidar/recarregar os ícones do Windows após instalar Analytics, Weni, Terminal, Planilha, Uninstall e Noturno."
         )
         return
     ok(
@@ -1207,7 +1239,8 @@ def check_weni_update_safety() -> None:
             fail(f"Atribuição Google Ads está incompleta: {required}")
             return
     for required in [
-        "_sync_google_ads_attribution",
+        "_sync_ads_attribution",
+        "read_meta_events",
         "GOOGLE_ADS_WRITE_FIELDS",
         "_missing_google_ads_fields",
     ]:
@@ -1331,7 +1364,7 @@ def check_weni_update_safety() -> None:
         fail("Checkpoint do Update Weni não pode avançar antes das escritas.")
         return
     ok(
-        "Update Weni audita todo o plano antes de escrever e só avança checkpoint após sucesso."
+        "Update Weni audita antes de escrever; falhas isoladas ficam pendentes para a próxima incremental."
     )
 
     if (
@@ -1399,7 +1432,7 @@ def check_weni_update_safety() -> None:
         "_prepare_frozen_plan_for_apply",
         "_plan_digest",
         "REVIEW_SCHEMA_VERSION = 6",
-        "frozen_full_apply",
+        "frozen_apply = bool(apply and require_review is not None)",
         "conflict_skipped",
         "pending_conflict_uuids",
         "apply and full and require_review is None",
@@ -1417,7 +1450,7 @@ def check_weni_update_safety() -> None:
             )
             return
     ok(
-        "Carga completa usa snapshot congelado revisado, valida conflito por contato e não recalcula o histórico no apply."
+        "Weni usa snapshot revisado nas aplicações completa e incremental, valida conflitos por contato e não recalcula o histórico no apply."
     )
 
 
@@ -1444,7 +1477,7 @@ def check_terminal_cli() -> None:
         + read("docs/Documentacao NexoFlow.md")
     )
     for required in [
-        'VERSION = "1.0"',
+        'from versioning import CURRENT_VERSION as VERSION',
         "nexo api weni contato",
         "nexo api farmalider pedido",
         "nexo logs weni --seguir",
@@ -1538,4 +1571,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-# NexoFlow 1.0
+# NexoFlow

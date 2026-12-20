@@ -38,6 +38,8 @@ class NexoCliTests(unittest.TestCase):
             code = nexo_cli.run(["ajuda"])
         text = out.getvalue()
         self.assertEqual(code, 0)
+        self.assertIn("PostgreSQL", text)
+        self.assertIn("nexo metricas", text)
         self.assertIn("nexo status", text)
         self.assertIn("nexo api weni contato", text)
         self.assertIn("nexo api farmalider pedido", text)

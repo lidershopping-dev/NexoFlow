@@ -1,6 +1,6 @@
 # Webhook de pedidos - preparado, não ativado
 
-O projeto está preparado para capturar cada pedido em tempo real no futuro, mas o funcionamento atual continua sendo feito por sincronização periódica da API da Weni.
+O webhook de pedidos é futuro e permanece desativado. Sua preparação não implanta o NexoFlow Hub nem cria dependência de VPS, Docker ou n8n; consulte o [planejamento separado](planejamento/README.md). A operação atual dos perfis Farma e Pets usa consultas à API FarmaLíder, sincronização Weni e histórico observado no Sheets.
 
 ## Situação atual
 
@@ -8,7 +8,7 @@ Ativo agora:
 
 Weni → API de contatos → Python → Google Sheets
 
-O Python lê `ultimo_pedido` e salva o histórico nas abas:
+O Python valida os dados oficiais da API do segmento e salva os pedidos observados nas abas:
 
 - `Pedidos_FarmaLider`
 - `Itens_Pedidos_FarmaLider`
@@ -30,7 +30,7 @@ Arquivos:
 
 - `app/webhook_pedidos.py`
 - `app/run_webhook_pedidos.py`
-- `requirements-webhook.txt`
+- `dependencias/requirements-webhook.txt`
 
 O webhook reutiliza o mesmo parser de `ultimo_pedido` usado pela
 sincronização normal. Assim, os dados gerados pelas duas rotas têm
@@ -85,7 +85,7 @@ A ativação futura exigirá, nessa ordem:
 1. definir onde o endpoint ficará hospedado;
 2. disponibilizar HTTPS público;
 3. gerar `WEBHOOK_SHARED_SECRET`;
-4. instalar `requirements-webhook.txt`;
+4. instalar `dependencias/requirements-webhook.txt`;
 5. definir `WEBHOOK_PEDIDOS_ENABLED = True`;
 6. configurar na Weni a chamada ao endpoint após gravar `ultimo_pedido`;
 7. testar duplicidade e concorrência com a sincronização periódica;

@@ -13,11 +13,13 @@ from pathlib import Path
 from typing import Any
 
 from farmalider_client import FarmaliderClient
+from runtime_profile import scoped_path
+from versioning import CURRENT_VERSION as VERSION
 from weni_client import WeniClient
 
 BASE_DIR = Path(__file__).resolve().parents[1]
-LOG_DIR = BASE_DIR / "logs"
-VERSION = "1.0"
+
+LOG_DIR = BASE_DIR / scoped_path("logs")
 
 
 def _line(char: str = "=", width: int = 58) -> str:
@@ -57,7 +59,9 @@ def _load_secrets() -> Any:
         raise RuntimeError("Não foi possível carregar secrets_config.py.")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module
+    from runtime_profile import select_settings
+
+    return select_settings(module)
 
 
 def _prepare_network() -> str:
@@ -147,7 +151,7 @@ def _show_weni_contact(contact: dict[str, Any]) -> None:
     _print_kv("Idade", _field(fields, "idade"))
     _print_kv("Maior de 18", _field(fields, "maior_de_18_anos"))
     _print_kv("LGPD", _field(fields, "opt_in_lgpd"))
-    _print_kv("Última compra", _field(fields, "ultima_compra"))
+    _print_kv("Data do pedido", _field(fields, "pedido_data"))
     _print_kv("Criado em", contact.get("created_on"))
     _print_kv("Modificado em", contact.get("modified_on"))
     print()
@@ -297,12 +301,14 @@ def _print_commands() -> None:
     print("  nexo weni planilhas          Atualiza a Weni a partir dos exports XLSX")
     print()
     print("ANALYTICS")
-    print("  nexo analytics               Executa o NexoFlow Analytics")
+    print("  nexo analytics               Atualiza Analytics e histórico habilitado")
+    print("  nexo analytics --historico-inicio AAAA-MM-DD --historico-fim AAAA-MM-DD")
+    print("  nexo analytics --percentual 25  Limita lotes do histórico nesta carga")
     print(
-        "  nexo looker --inicio AAAA-MM-DD --fim AAAA-MM-DD  Recalcula KPIs do Sheets"
+        "  nexo metricas --inicio AAAA-MM-DD --fim AAAA-MM-DD  Recalcula indicadores no PostgreSQL"
     )
     print(
-        "  nexo analytics planilhas     Consulta os exports e atualiza o Google Sheets"
+        "  nexo analytics planilhas     Lê os XLSX e atualiza o armazenamento do perfil"
     )
     print()
     print("CONSULTAS WENI - SOMENTE LEITURA")
@@ -345,8 +351,14 @@ def _status(local_only: bool) -> int:
         proxy = f"ERRO: {exc}"
     print(f"Proxy.................... {proxy}")
 
+    from ds_backend.client import backend_label, configured
+
+    postgres = configured()
+    print(f"Armazenamento do perfil.. {backend_label(postgres)}")
     state_path = LOG_DIR / "weni_update_state.json"
-    if state_path.exists():
+    if postgres:
+        print("Checkpoint Weni........... PostgreSQL da VPS (estado remoto não consultado)")
+    elif state_path.exists():
         try:
             state = json.loads(state_path.read_text(encoding="utf-8"))
             last = (
@@ -503,6 +515,7 @@ def _api_farmalider(args: argparse.Namespace) -> int:
 
 
 def _menu() -> int:
+    last_code = 0
     while True:
         _title(f"NexoFlow Terminal {VERSION}")
         print("1. Ver status")
@@ -514,11 +527,15 @@ def _menu() -> int:
         print("7. Executar Analytics")
         print("8. Ver log Weni")
         print("9. Listar todos os comandos")
+        print("10. Importar histórico de pedidos / LTV observado")
         print("0. Sair")
-        choice = input("\nEscolha uma opção: ").strip()
+        try:
+            choice = input("\nEscolha uma opção: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            return 130
         try:
             if choice == "0":
-                return 0
+                return last_code
             if choice == "1":
                 _status(False)
             elif choice == "2":
@@ -538,9 +555,14 @@ def _menu() -> int:
                     print(line)
             elif choice == "9":
                 _print_commands()
+            elif choice == "10":
+                from run_order_history import interactive
+
+                last_code = interactive()
             else:
                 print("Opção inválida.")
         except Exception as exc:
+            last_code = 1
             print(f"[ERRO] {_safe_text(exc, max_len=220)}")
         input("\nPressione ENTER para voltar ao menu...")
         print()
@@ -571,6 +593,14 @@ def build_parser() -> argparse.ArgumentParser:
         epilog='Use "nexo ajuda" para ver exemplos práticos.',
     )
     sub = parser.add_subparsers(dest="command")
+    from run_order_history import parser as history_parser
+
+    sub.add_parser(
+        "historico",
+        parents=[history_parser()],
+        add_help=False,
+        help="histórico paginado e LTV observado",
+    )
 
     sub.add_parser(
         "ajuda", aliases=["help", "comandos"], help="lista todos os comandos"
@@ -591,8 +621,29 @@ def build_parser() -> argparse.ArgumentParser:
         help="carga pelos exports de conversas e contatos",
     )
 
+    analytics.add_argument(
+        "--historico-inicio", help="Coleta histórica explícita: AAAA-MM-DD"
+    )
+    analytics.add_argument(
+        "--historico-fim", help="Fim obrigatório da coleta histórica"
+    )
+    analytics.add_argument(
+        "--percentual",
+        type=int,
+        choices=[25, 50, 75, 100],
+        help="Fração dos lotes históricos por execução",
+    )
+
+    pg_bi = sub.add_parser(
+        "bi-itens-postgres",
+        help="consulta/retoma a outbox privada FARMA sem Weni ou Sheets",
+    )
+    pg_bi.add_argument("operacao", choices=["status", "retomar", "arquivar-encerrada"])
+
     looker = sub.add_parser(
-        "looker", help="recalcula os KPIs usando o histórico do Google Sheets"
+        "metricas",
+        aliases=["looker"],
+        help="recalcula os indicadores do NexoFlow Métricas no PostgreSQL",
     )
     looker.add_argument("--inicio", help="Início do período, AAAA-MM-DD")
     looker.add_argument("--fim", help="Fim do período, AAAA-MM-DD")
@@ -617,7 +668,9 @@ def build_parser() -> argparse.ArgumentParser:
     recompra.add_argument(
         "recompra_op", choices=["auditoria", "dry-run", "aplicar", "atualizar"]
     )
-    recompra.add_argument("--revisao", default="logs/recompra_review.json")
+    recompra.add_argument(
+        "--revisao", default=str(scoped_path("logs/recompra_review.json"))
+    )
     recompra.add_argument("--contato", help="UUID de um contato para a simulação")
     recompra.add_argument("--full", action="store_true")
     recompra.add_argument(
@@ -630,6 +683,11 @@ def build_parser() -> argparse.ArgumentParser:
         "planilhas",
         help="carga de pedidos a partir dos exports XLSX, com revisão humana",
     )
+
+    storage = sub.add_parser(
+        "armazenamento", help="configuração e diagnóstico do PostgreSQL da VPS"
+    )
+    storage.add_argument("storage_args", nargs=argparse.REMAINDER)
 
     logs = sub.add_parser("logs", help="consulta logs do NexoFlow")
     logs.add_argument("tipo", nargs="?", default="weni", choices=["weni", "analytics"])
@@ -698,17 +756,64 @@ def run(argv: list[str] | None = None) -> int:
         if args.command in {"versao", "version"}:
             print(f"NexoFlow {VERSION}")
             return 0
+        if args.command == "historico":
+            from run_order_history import run as history_run
+
+            return history_run(args_list[1:])
         if args.command == "status":
             return _status(args.local)
         if args.command in {"diagnostico", "doctor", "check"}:
             return _doctor()
         if args.command == "analytics":
-            return _run_windows_target(
-                "comandos/executar_analytics_planilhas.bat"
-                if args.analytics_op == "planilhas"
-                else "NexoFlow Analytics.exe"
-            )
-        if args.command == "looker":
+            from contextlib import contextmanager
+
+            from order_history import HistoryQuery
+            from runtime_profile import segment
+
+            if bool(args.historico_inicio) != bool(args.historico_fim):
+                raise RuntimeError(
+                    "Informe --historico-inicio e --historico-fim juntos."
+                )
+            if args.analytics_op == "planilhas" and (
+                args.historico_inicio or args.percentual
+            ):
+                raise RuntimeError(
+                    "Opções de histórico exigem Analytics nativo, sem 'planilhas'."
+                )
+            values = {}
+            if args.historico_inicio:
+                HistoryQuery(segment(), args.historico_inicio, args.historico_fim, 500)
+                values.update(
+                    NEXOFLOW_HISTORY_INICIO=args.historico_inicio,
+                    NEXOFLOW_HISTORY_FIM=args.historico_fim,
+                )
+            if args.percentual:
+                values["NEXOFLOW_HISTORY_PERCENTUAL"] = str(args.percentual)
+
+            @contextmanager
+            def environment():
+                before = {key: os.environ.get(key) for key in values}
+                os.environ.update(values)
+                try:
+                    yield
+                finally:
+                    for key, value in before.items():
+                        if value is None:
+                            os.environ.pop(key, None)
+                        else:
+                            os.environ[key] = value
+
+            with environment():
+                return _run_windows_target(
+                    "comandos/executar_analytics_planilhas.bat"
+                    if args.analytics_op == "planilhas"
+                    else "NexoFlow Analytics.exe"
+                )
+        if args.command == "bi-itens-postgres":
+            from run_bi_postgres import run as pg_run
+
+            return pg_run([args.operacao])
+        if args.command in ("metricas", "looker"):
             from run_looker import run as looker_run
 
             arguments = []
@@ -758,6 +863,18 @@ def run(argv: list[str] | None = None) -> int:
             if args.weni_op not in mapping:
                 parser.parse_args(["weni", "-h"])
             return _run_windows_target(mapping[args.weni_op])
+        if args.command == "armazenamento":
+            if args.storage_args and args.storage_args[0] == "postgres":
+                from run_datastudio import run as postgres_run
+
+                return postgres_run(args.storage_args[1:])
+            if args.storage_args == ["status"]:
+                from run_datastudio import run as postgres_run
+
+                return postgres_run(["diagnosticar"])
+            raise ValueError(
+                "Google Sheets desativado. Use nexo armazenamento postgres --help."
+            )
         if args.command == "logs":
             path = _log_path(args.tipo)
             if args.seguir:

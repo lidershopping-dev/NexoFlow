@@ -23,6 +23,7 @@ from pedido_utils import (
     parse_weni_order_list,
     weni_order_datetime_text,
 )
+from runtime_profile import segment as active_segment
 from urn_utils import resolve_contact_urns
 
 AD_FIELDS = [
@@ -73,6 +74,9 @@ def _full_load_25_digest(uuids: list[str]) -> str:
 
 def _full_load_25_write(payload: dict[str, Any]) -> None:
     path = FULL_LOAD_25_MANIFEST
+    from ds_backend.states import save as remote_save
+
+    remote_save(path, payload)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_name = tempfile.mkstemp(
         prefix="full-load-25-", suffix=".json", dir=path.parent
@@ -91,14 +95,20 @@ def _full_load_25_write(payload: dict[str, Any]) -> None:
 
 def _full_load_25_load() -> dict[str, Any]:
     path = FULL_LOAD_25_MANIFEST
+    from ds_backend.states import load as remote_load
+
+    remote, payload = remote_load(path, {}, name="carga_fracionada")
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        if not remote:
+            payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise RuntimeError(
             f"Manifesto da carga completa 25% inválido: {path}."
         ) from exc
     if not isinstance(payload, dict) or payload.get("schema_version") != 1:
         raise RuntimeError("Manifesto da carga completa 25% incompatível.")
+    if payload.get("segment", "FARMA") != active_segment():
+        raise RuntimeError("Manifesto de outro segmento.")
     uuids = payload.get("contact_uuids")
     if not isinstance(uuids, list) or not uuids:
         raise RuntimeError("Manifesto da carga completa 25% sem contatos.")
@@ -108,6 +118,13 @@ def _full_load_25_load() -> dict[str, Any]:
     if _full_load_25_digest(canonical) != str(payload.get("contacts_sha256") or ""):
         raise RuntimeError("Manifesto da carga completa 25% falhou no SHA-256.")
     return payload
+
+
+def _full_load_25_exists():
+    from ds_backend.states import load as remote_load
+
+    remote, payload = remote_load(FULL_LOAD_25_MANIFEST, {}, name="carga_fracionada")
+    return bool(payload) if remote else FULL_LOAD_25_MANIFEST.exists()
 
 
 def _full_load_25_completed(
@@ -142,6 +159,7 @@ def _full_load_25_new_manifest(
     campaign_id = hashlib.sha256(f"{captured}|{digest}".encode()).hexdigest()[:16]
     return {
         "schema_version": 1,
+        "segment": active_segment(),
         "campaign_id": campaign_id,
         "captured_at_utc": captured,
         "total_parts": FULL_LOAD_25_PARTS,
@@ -158,7 +176,7 @@ def validate_full_load_quarter(*, part: int, component: str) -> None:
         raise ValueError(f"Componente inválido na carga 25%: {component}")
     if part not in range(1, FULL_LOAD_25_PARTS + 1):
         raise ValueError("A parte da carga completa 25% deve ser 1, 2, 3 ou 4.")
-    if not FULL_LOAD_25_MANIFEST.exists():
+    if not _full_load_25_exists():
         if part != 1:
             raise RuntimeError(
                 "A carga completa 25% ainda não foi iniciada. "
@@ -187,7 +205,7 @@ def prepare_full_load_quarter(
     if part not in range(1, FULL_LOAD_25_PARTS + 1):
         raise ValueError("A parte da carga completa 25% deve ser 1, 2, 3 ou 4.")
 
-    if FULL_LOAD_25_MANIFEST.exists():
+    if _full_load_25_exists():
         payload = _full_load_25_load()
         completed = _full_load_25_completed(payload, component)
         if part == 1 and part in completed:
@@ -434,6 +452,10 @@ ORDER_COLUMNS = [
     "ultimo_pedido_raw",
     "weni_modified_on",
     "capturado_em",
+    "primeiro_anuncio_url",
+    "primeiro_anuncio_clique_id",
+    "ultimo_anuncio_url",
+    "ultimo_anuncio_clique_id",
 ]
 
 ORDER_ITEM_COLUMNS = [
@@ -627,18 +649,9 @@ def normalize_cpf(value: Any, pad_to_11: bool = False) -> str:
 
 
 def _cpf_checksum_valid(cpf: str) -> bool:
-    if len(cpf) != 11 or not cpf.isascii() or not cpf.isdecimal() or cpf == cpf[0] * 11:
-        return False
+    from business_identity import cpf_checksum_valid
 
-    def digit(base: str, factor: int) -> str:
-        total = sum(
-            int(n) * weight
-            for n, weight in zip(base, range(factor, 1, -1), strict=False)
-        )
-        result = (total * 10) % 11
-        return "0" if result == 10 else str(result)
-
-    return cpf[9] == digit(cpf[:9], 10) and cpf[10] == digit(cpf[:10], 11)
+    return cpf_checksum_valid(cpf)
 
 
 def is_valid_cpf(value: Any) -> bool:
@@ -677,7 +690,17 @@ def normalize_order_source(value: Any) -> str:
 
 def get_fields(contact: dict[str, Any]) -> dict[str, Any]:
     fields = contact.get("fields")
-    return fields if isinstance(fields, dict) else {}
+    if not isinstance(fields, dict):
+        return {}
+    from runtime_profile import segment
+
+    if segment() == "PET":
+        return {
+            **fields,
+            "ultima_compra": fields.get("compra_recente", ""),
+            "marketing_opt_in": fields.get("opt_in_marketing", ""),
+        }
+    return fields
 
 
 def get_phone_and_urn(
@@ -799,6 +822,9 @@ def normalize_contact(
 
     for key in AD_FIELDS:
         row[key] = normalize_value(fields.get(key))
+        if key in {"primeiro_anuncio_data", "ultimo_anuncio_data"}:
+            if moment := business_order_datetime(row[key]):
+                row[key] = moment.isoformat(timespec="seconds")
 
     for key in (
         "pedido_id",
@@ -1433,6 +1459,14 @@ def parse_ultimo_pedido(
         captured_at=captured_at,
     )
 
+    # Contrato FARMA atual: ultimo_pedido pode conter o ID textual oficial.
+    # Ele não contém produtos e não deve ser interpretado como JSON de compra.
+    if (
+        raw.isascii()
+        and raw.isdigit()
+        and raw == normalize_value(fields.get("pedido_id")).strip()
+    ):
+        raw = ""
     original_order, original_items = parse_ultimo_pedido_raw(raw, **context)
     original_valid = original_order is not None and not str(
         original_order.get("status_validacao") or ""
@@ -1732,11 +1766,7 @@ def build_bi_summary_record(
     updated_at: str,
 ) -> dict[str, Any]:
     valid_orders = _bi_valid_orders(order_records)
-    all_buyers = {
-        r.get("contact_uuid", "").strip()
-        for r in valid_orders
-        if r.get("contact_uuid", "").strip()
-    }
+    all_buyers = {bi_customer_key(r) for r in valid_orders if bi_customer_key(r)}
     all_order_keys = {r.get("pedido_chave", "").strip() for r in valid_orders}
     all_products = sum((_order_revenue_parts(r)[0] for r in valid_orders), Decimal("0"))
     all_freight = sum((_order_revenue_parts(r)[1] for r in valid_orders), Decimal("0"))
@@ -1974,7 +2004,7 @@ def build_bi_order_rows(
     *,
     updated_at: str,
 ) -> list[list[Any]]:
-    """Order-level table ready for Looker Studio detail/buyers pages."""
+    """Order-level table ready for Data Studio detail/buyers pages."""
     base_by_uuid = {
         (record.get("contact_uuid") or "").strip(): normalize_geography(record)
         for record in base_records
@@ -2069,6 +2099,14 @@ def build_bi_order_rows(
     return rows
 
 
+def ad_is_after_order(record: dict[str, str], prefix: str) -> bool:
+    ad_date = business_order_datetime(record.get(prefix + "data"))
+    order_date = business_order_datetime(
+        record.get("data_hora") or record.get("farmalider_emissao")
+    )
+    return bool(ad_date is not None and order_date is not None and ad_date > order_date)
+
+
 def build_bi_ads_rows(
     base_records: list[dict[str, str]],
     order_records: list[dict[str, str]],
@@ -2111,6 +2149,8 @@ def build_bi_ads_rows(
 
     for label, prefix in dimensions:
         for record in _bi_valid_orders(order_records):
+            if ad_is_after_order(record, prefix):
+                continue
             ad_id = (record.get(prefix + "id") or "").strip()
             title = (record.get(prefix + "titulo") or "").strip()
             origin = (record.get(prefix + "origem") or "").strip()
@@ -2180,4 +2220,4 @@ def build_bi_ads_rows(
     return rows
 
 
-# NexoFlow 1.0
+# NexoFlow 1.5.13

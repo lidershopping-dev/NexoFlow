@@ -4,6 +4,7 @@
 Executar somente no GitHub Actions do fork lidershopping-dev/NexoFlow.
 Nunca altera a branch main, nem substitui tags existentes.
 """
+import argparse
 import hashlib
 import json
 import os
@@ -104,7 +105,7 @@ def signature(release):
     return sorted((x["name"], x.get("digest"), x["size"]) for x in release["assets"])
 
 
-def sync_release(source):
+def sync_release(source, *, latest=False):
     tag = valid_tag(source["tag_name"])
     existing = github_api(f"{DEST}/releases/tags/{quote(tag, safe='')}", missing_ok=True)
     unchanged = (
@@ -115,6 +116,11 @@ def sync_release(source):
         and signature(existing) == signature(source)
     )
     if unchanged:
+        if latest:
+            atual = github_api(f"{DEST}/releases/latest", missing_ok=True)
+            if not atual or atual["tag_name"] != tag:
+                ensure_tag(tag)
+                command("gh", "release", "edit", tag, "--repo", DEST, "--latest")
         print(f"Release {tag}: identico, nenhuma alteracao", flush=True)
         return
 
@@ -140,6 +146,7 @@ def sync_release(source):
                 "gh", "release", "create", tag, *files,
                 "--repo", DEST, "--title", title,
                 "--notes-file", notes_file, "--verify-tag",
+                "--latest" if latest else "--latest=false",
             ]
             if source["prerelease"]:
                 args.append("--prerelease")
@@ -154,6 +161,8 @@ def sync_release(source):
                 "gh", "release", "edit", tag, "--repo", DEST,
                 "--title", title, "--notes-file", notes_file,
             ]
+            if latest:
+                args.append("--latest")
             if existing.get("prerelease") != source.get("prerelease"):
                 args.append(f"--prerelease={str(bool(source['prerelease'])).lower()}")
             print(command(*args), flush=True)
@@ -163,11 +172,20 @@ def sync_release(source):
 def main():
     if os.environ.get("GITHUB_REPOSITORY") != DEST:
         raise RuntimeError("Este script so pode rodar no fork autorizado.")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--latest", action="store_true", help="Conferir apenas a distribuição oficial mais recente")
+    args = parser.parse_args()
+    current = github_api(f"{SOURCE}/releases/latest")
+    if current["draft"] or current["prerelease"]:
+        raise ValueError("A versão mais recente precisa ser pública e estável.")
+    sync_release(current, latest=True)
+    if args.latest:
+        return
     page = 1
     while True:
         releases = github_api(f"{SOURCE}/releases?per_page=100&page={page}")
         for release in reversed(releases):
-            if not release["draft"]:
+            if not release["draft"] and release["tag_name"] != current["tag_name"]:
                 sync_release(release)
         if len(releases) < 100:
             break

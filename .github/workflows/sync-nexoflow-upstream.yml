@@ -89,4 +89,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          python3 scripts/sync_releases_from_upstream.py
+          # Atualizações do fluxo conferem primeiro a distribuição atual.
+          # A agenda diária também confere os arquivos das versões anteriores.
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            python3 scripts/sync_releases_from_upstream.py --latest
+          else
+            python3 scripts/sync_releases_from_upstream.py
+          fi

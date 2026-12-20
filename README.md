@@ -14,6 +14,7 @@ O publicador e o leitor PostgreSQL FARMA estão implantados na VPS. Consulte o g
 
 | Se você procura | Abra |
 | --- | --- |
+| Visão geral, catálogo, usuários e convites dos Hubs | [Guia da interface Web](docs/HUB_WEB.md) |
 | Instalação, comandos e perfis do Windows | [Documentação dos aplicativos](docs/README.md#uso-dos-aplicativos) |
 | Responsáveis pelas rotinas, agendas e pendências confirmadas | [Auditorias](docs/auditoria/README.md) |
 | Regras de negócio e contratos que orientam mudanças | [Base Mestre](docs/planejamento/DIRETRIZES_E_CONHECIMENTO_NEXOFLOW.md) |

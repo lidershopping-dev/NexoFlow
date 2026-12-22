@@ -36,6 +36,14 @@ O Hub abre em **Hoje** e o Métricas de E-Commerce em **Este mês**. Se o seu pe
 - **Catálogo** permite consultar a disponibilidade por política comercial. **Unidades** indica a quantidade disponível para venda e **Estoque** informa quantos locais têm estoque. Use os cartões de indisponibilidade e de confirmação para localizar os itens que precisam de revisão.
 - **Navegação** e **Funil de Vendas** permitem consultar o site e o aplicativo separadamente. Confira o intervalo exibido no painel de cada canal antes de comparar com os pedidos.
 
+### Como conferir a atualização do E-Commerce
+
+Na Central, abra **Execuções** e selecione **E-Commerce** e a loja. Em **Catálogo e estoque**, consulte a atualização das unidades por loja e depósito. Em **Pedidos e conciliação**, confira a incorporação dos dias encerrados e a revisão de pedidos de meses anteriores. Use o horário da leitura mostrado no painel para interpretar os valores. A atualização da tela mantém os filtros.
+
+No Catálogo, a disponibilidade depende da combinação de preço, oferta e saldo na política comercial selecionada. Uma loja presente nas duas políticas entra uma vez no total. **A confirmar** indica falta de evidência para a conclusão. Estoque desconhecido não equivale a estoque esgotado.
+
+A janela recente de pedidos prevalece quando há sobreposição com o histórico. Uma nova leitura pode incorporar cancelamentos ou atualizar a situação fiscal. Verifique a data do pedido e o período antes de comparar vendas. Se a conferência de uma carga falhar, a última leitura íntegra permanece disponível dentro do prazo de validade.
+
 ## Catálogo de APIs
 
 Em **Consumo de APIs → Catálogo de APIs**, busque pelo nome da integração, finalidade ou categoria. Filtre por contexto, operação e situação. Abra uma linha para consultar os detalhes. Uma mesma integração pode ter registros separados na Nuvem, no Windows e no E-Commerce.
@@ -46,6 +54,6 @@ O catálogo descreve o uso de cada tecnologia. Para conferir volumes medidos, ab
 
 A gestão de usuários é exclusiva do Super Admin. Em **Gerenciar Usuários**, pesquise por e-mail, perfil, segmento ou loja. A aba **Convites** separa pendentes, aceitos, expirados e cancelados. A aba **Orientações de acesso** explica os critérios de entrada.
 
-Ao preparar um convite, confira o destinatário, o perfil e os segmentos no resumo. Selecione as lojas de E-Commerce separadamente. Líder Shopping inclui Magazan e Home Center. FarmaLíder e Pets Líder têm seleções independentes. O perfil exclusivo de E-Commerce exige ao menos uma loja e mantém o acesso reservado enquanto o painel estiver em preparação.
+Ao preparar um convite, confira o destinatário, o perfil e os segmentos no resumo. Selecione as lojas de E-Commerce separadamente. Líder Shopping inclui Magazan e Home Center. FarmaLíder e Pets Líder têm seleções independentes. O perfil exclusivo de E-Commerce exige ao menos uma loja. O Líder Shopping está disponível para os perfis autorizados no ambiente selecionado.
 
 O ambiente exibido identifica a sessão atual. A entrada em produção depende da autorização correspondente. O convite para o Hub não concede acesso direto às contas dos provedores externos. Trate o link de convite como confidencial.

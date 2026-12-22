@@ -1,6 +1,6 @@
 # Como consultar a operação e conferir acessos no Hub
 
-Atualizado em 20/12/2026. Este guia descreve a interface Web publicada. O instalador do Windows tem um ciclo de distribuição próprio. A versão do instalador está na [página de releases do projeto](https://github.com/felipetelesbarbosa/NexoFlow/releases/latest).
+Atualizado em 22/12/2026. Este guia descreve a interface Web publicada. O instalador do Windows tem um ciclo de distribuição próprio. A versão do instalador está na [página de releases do projeto](https://github.com/felipetelesbarbosa/NexoFlow/releases/latest).
 
 ## Pendências e cobertura comercial
 
@@ -19,11 +19,22 @@ Os eventos operacionais da Weni indicam abertura, transferência e encerramento.
 NexoFlow Hub e Grupo Líder Hub apresentam a mesma operação com a identidade visual de cada marca. Para comparar resultados, selecione o mesmo ambiente, segmento, operação e período. Somar as duas marcas duplica os resultados.
 
 1. Confira o ambiente no cabeçalho. Selecione o segmento e o período.
-2. Use **Operação** para escolher entre as opções disponíveis no seu perfil. Delivery apresenta as rotinas conectadas. A indicação de integração pendente do iFood e o selo **Em breve** do E-Commerce informam o estágio de cada painel.
+2. Em **Operação**, selecione **Todas** para acompanhar o Delivery do segmento selecionado e o E-Commerce autorizado no mesmo período. Os gráficos consolidam as execuções disponíveis. Em **Execuções** e **Eventos Weni**, cada operação tem sua própria seção. O iFood só contribui com dados quando há uma integração ativa.
 3. Consulte **Exigem atenção** para investigar falhas. Abra **Pendências em aberto** para ver as obrigações identificadas de Delivery e as verificações sem chave em listas separadas.
 4. Abra **Como interpretar os indicadores** para conferir os horários do Delivery e o significado das pendências. Em **Execuções**, use o histórico completo e o filtro **Falhas tratadas** para consultar a recuperação sem perder o registro da falha original.
 
 O percentual de sucesso inclui as execuções concluídas com pendências. O gráfico exige um total positivo e contagens compatíveis no mesmo recorte. Se faltar essa confirmação, consulte o aviso junto aos indicadores.
+
+Em **Execuções recentes**, as cinco linhas seguem o horário de início. Abra o nome de uma rotina para consultar os detalhes. Em **Execuções**, expanda uma categoria para ver o estado e os horários de cada execução. As etiquetas indicam a origem dos registros. A fila do n8n se refere às rotinas que usam esse serviço.
+
+## Métricas de E-Commerce
+
+O Hub abre em **Hoje** e o Métricas de E-Commerce em **Este mês**. Se o seu perfil tiver acesso à produção, confira o ambiente antes de iniciar a consulta. O botão **Atualizar** consulta os dados mais recentes disponíveis e mantém os filtros. Confira o horário da leitura.
+
+- **Pedidos e SAC** inclui todos os pedidos consultados. Em **No período selecionado**, escolha uma situação para filtrar a lista. Um pedido com cancelamento solicitado ainda aguarda uma decisão. A situação fiscal depende das notas emitidas. Ter remessas de mais de uma loja, por si só, não caracteriza uma nota parcial.
+- **Vendas** considera os pedidos aprovados que atendem ao critério comercial. Clique no título de uma coluna para ordenar a tabela. Clique novamente para inverter a ordem. A classificação da Curva ABC continua vinculada à receita.
+- **Catálogo** permite consultar a disponibilidade por política comercial. **Unidades** indica a quantidade disponível para venda e **Estoque** informa quantos locais têm estoque. Use os cartões de indisponibilidade e de confirmação para localizar os itens que precisam de revisão.
+- **Navegação** e **Funil de Vendas** permitem consultar o site e o aplicativo separadamente. Confira o intervalo exibido no painel de cada canal antes de comparar com os pedidos.
 
 ## Catálogo de APIs
 

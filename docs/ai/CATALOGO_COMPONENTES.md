@@ -1,5 +1,16 @@
 # Catálogo de componentes do NexoFlow
 
+## Nuvem · revisão 167
+
+| Componente | O que consultar | Limite da leitura |
+| --- | --- | --- |
+| Hub e Elo | Infraestrutura → Recuperação da VPS, pelo gestor. Cabeçalho recolhível, detalhes por categoria, perguntas sobre disponibilidade e recuperação. | Uma porta acessível não atesta sucesso comercial. |
+| Delivery Home Center | Visão geral, Execuções, Eventos Weni, Consumo de APIs, manual, Sistemas e Integrações e Catálogo de APIs. | Chats por encerramento, Flows e Meta têm coberturas distintas. Sem medição não equivale a zero. |
+| Mídia Pets | Conferir leitura, recibo, publicação e Métricas por ambiente. | Exigir duas coletas naturais consecutivas depois de uma mudança. |
+| E-Commerce | Conferir origem, horário e cobertura de pedidos, preços, estoque e catálogo. | Compartilhamento autorizado de leitura não autoriza escrita cruzada. |
+
+## Outras referências
+
 Para recuperação e isolamento dos ambientes, consulte o [roteiro da nuvem](RECUPERACAO_DA_OPERACAO.md). As auditorias de datas anteriores documentam o histórico. A operação vigente exige conferir a revisão instalada, o inventário privado e a última leitura válida.
 
 Guia de entrada para desenvolvimento e operação. Revisado em 15/12/2026. Confirme a revisão e o ambiente antes de aplicar procedimentos. A [Base Mestre](../planejamento/DIRETRIZES_E_CONHECIMENTO_NEXOFLOW.md) reúne decisões e a [auditoria operacional](../auditoria/README.md) dá acesso aos cortes datados. O repositório privado de operações mantém o inventário instalado e os recibos restritos.

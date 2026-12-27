@@ -1,5 +1,7 @@
 # NexoFlow 1.5.65
 
+**Central de Operações, revisão 167.** O [guia de operação](docs/Documentacao%20NexoFlow.md) inclui Home Center, atualização da Visão geral a cada minuto e o resumo expansível da recuperação em Infraestrutura. As funcionalidades de nuvem evoluem independentemente da versão do instalador Windows.
+
 Para conferir a nuvem depois de manutenção, siga o [roteiro de recuperação](docs/ai/RECUPERACAO_DA_OPERACAO.md). O estado efetivo de cada serviço e as regras de reversão ficam no inventário privado de Operações.
 
 O **NexoFlow Windows** integra Weni e a API FarmaLíder nos segmentos FarmaLíder e Pets Líder. O **NexoFlow Métricas** consulta os dados dos dois segmentos no **PostgreSQL privado da VPS**. Os relatórios operacionais do Looker Studio foram descontinuados em 10/12/2026.

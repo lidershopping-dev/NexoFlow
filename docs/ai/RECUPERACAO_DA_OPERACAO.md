@@ -1,5 +1,11 @@
 # Recuperação da operação na nuvem
 
+## Decisão em vigor · 27/12/2026
+
+O custodiante mantém o desbloqueio manual do cofre. Na partida, confira o resumo em Infraestrutura → Recuperação da VPS. Se houver pedido de desbloqueio, siga o procedimento privado no terminal administrativo. Não compartilhe partes da chave com agentes ou interfaces. Não é necessária a contratação de outro provedor para cumprir o procedimento atual.
+
+Acompanhe as novas leituras após a intervenção. O registro de uma falha continua aberto se a consulta seguinte falhar. Divergências de fluxos exigem comparar identidades e revisar a mudança autorizada. Para os pedidos com intervalo de cinco minutos, a situação é normal até sete minutos, atenção acima de sete, atraso acima de doze e crítica acima de vinte. Na falta de uma leitura confirmada, sinalize incerteza. Não use a hora de modificação de um arquivo como comprovação comercial.
+
 Use este roteiro nas duas marcas. A infraestrutura compartilhada conta uma única vez. Consulte o inventário e os procedimentos internos de Operações para identificar responsáveis, versões e destinos.
 
 ## Antes da janela

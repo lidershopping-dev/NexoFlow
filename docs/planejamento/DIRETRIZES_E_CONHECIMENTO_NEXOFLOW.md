@@ -1,5 +1,15 @@
 # Base Mestre de Conhecimento do NexoFlow
 
+## Decisões vigentes de 27/12/2026 · revisões 164 a 167
+
+As duas marcas compartilham a operação e mantêm identidade própria. Os ícones da navegação têm tamanho uniforme. A Visão geral atualiza a cada minuto quando visível. A primeira posição de um segmento não indica atividade.
+
+Delivery Home Center já tem leituras. Conferir cobertura do período em Execuções, Eventos Weni, Consumo de APIs e documentação. Distinguir chats encerrados, fluxos, anúncios e pedidos. A existência de uma integração não comprova que todas as rotinas estão ativas.
+
+A recuperação administrativa usa uma ocorrência por falha e confirmação posterior. Infraestrutura agrupa o resumo recolhível por serviço e ambiente, com sinais em cor e texto. O Elo oferece até oito sugestões contextuais. Preservar o desbloqueio manual do cofre e não condicionar a continuidade a contratação externa. O detalhe do mecanismo e da recuperação permanece nos procedimentos privados. Consulte o [guia de operação](../Documentacao%20NexoFlow.md) e os [contratos operacionais](../ai/CONTRATOS_OPERACIONAIS.md).
+
+## Escopo da Base Mestre
+
 Referência compartilhada para Codex, Work e futuros responsáveis. Consolidação inicial em **10/11/2026**, com revisão de continuidade em **27/12/2026**. Este documento reúne decisões e liga os contratos especializados. Mudanças de operação seguem o procedimento e a autorização do destino.
 
 ## Continuidade e ambientes em 27/12/2026

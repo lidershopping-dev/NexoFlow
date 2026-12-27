@@ -1,5 +1,7 @@
 # NexoFlow, instruções de trabalho
 
+Para mudanças no Hub, confira o contrato da revisão 167 e a documentação vigente. Inclua Delivery Home Center nas conferências autorizadas, valide o estado das leituras por ambiente e preserve a intervenção manual do custodiante. A fonte da configuração técnica é o inventário privado de Operações.
+
 Em tarefas de infraestrutura, leia também o [roteiro de recuperação](docs/ai/RECUPERACAO_DA_OPERACAO.md). Confira a revisão privada vigente, a função efetiva dos serviços e a separação de HML e PRD antes de alterar a partida.
 
 Identifique repositório, revisão, componente, ambiente, segmento e escopo autorizado. Leia o [contexto comum](docs/ai/PROJECT_CONTEXT.md), a [Base Mestre](docs/planejamento/DIRETRIZES_E_CONHECIMENTO_NEXOFLOW.md) e as seções pertinentes dos [contratos operacionais](docs/ai/CONTRATOS_OPERACIONAIS.md) antes de propor ou executar uma mudança. Confira instruções ancestrais e locais aplicáveis. Reutilize leituras confirmadas da mesma revisão.

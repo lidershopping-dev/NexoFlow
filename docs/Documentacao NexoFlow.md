@@ -4,6 +4,22 @@
 
 Para manutenção, consulte o [roteiro de recuperação](https://github.com/felipetelesbarbosa/NexoFlow/blob/main/docs/ai/RECUPERACAO_DA_OPERACAO.md). No Hub, abra Infraestrutura com o perfil de gestão. Confira o horário, os ambientes e os incidentes em aberto antes de tentar uma nova execução. As orientações do aplicativo Windows nas seções seguintes permanecem específicas da instalação local.
 
+## Central de Operações nas duas marcas
+
+Na Visão geral, a página visível consulta um novo corte a cada minuto. A consulta não inicia coleta comercial. Ao abrir um detalhe, o corte fica preservado para conferência. O horário ao lado de cada origem corresponde à leitura disponível. Selecione o período e confira a cobertura antes de comparar totais. A cor da marca identifica as operações ativas com leitura. Cinza ou ausência de leitura exige conferir a disponibilidade do período.
+
+### Delivery Home Center
+
+Escolha Delivery e Home Center. Confira Visão geral, Execuções, Eventos Weni, Consumo de APIs e Documentação. Em Sistemas e Integrações e no Catálogo de APIs, diferencie atendimentos de Chats, automações de Flows e mídia Meta. Os encerramentos de Chats estão agrupados por dia de encerramento. A leitura pode chegar até o dia anterior. Um dia sem cobertura não representa zero atendimentos. Uma execução bem-sucedida não mede a quantidade de requisições HTTP nem confirma a integração de pedidos. As marcas compartilham informações, nunca some um painel ao outro.
+
+### Recuperação da VPS
+
+Abra Infraestrutura com o perfil autorizado. O quadro começa recolhido, com horário de Belém, situação do cofre e saldo de pendências. Selecione **Ver detalhes** para consultar primeiro os alertas e depois os serviços, acesso, bancos, backups, leituras HML e PRD e histórico. Use **Recolher** para voltar ao resumo. A cor acompanha o texto. Verde indica confirmação, amarelo pede atenção, vermelho sinaliza falha, azul indica informação ou recuperação e cinza indica ausência de confirmação.
+
+A consulta de pedidos do E-Commerce tem ciclo previsto de cinco minutos. Até sete minutos é normal, acima de sete até doze pede atenção, acima de doze até vinte indica atraso e acima de vinte é crítico. Confira a cobertura separadamente. Uma leitura recente pode conter catálogo parcial. No Elo, use as sugestões de Infraestrutura para conferir horários e pendências. Se o cofre estiver selado, chame o custodiante. Nunca insira chaves em chats, documentos ou painéis.
+
+## Aplicativo Windows
+
 O NexoFlow integra Weni e a API FarmaLíder para **FarmaLíder e Pets Líder**, mantendo dados separados por perfil. O objetivo é manter contatos e pedidos atualizados e publicar no PostgreSQL privado da VPS para o NexoFlow Métricas.
 
 O NexoFlow identifica pedidos registrados na API **independentemente de terem sido feitos por conversa na Weni, ligação telefônica ou outro atendimento externo**. A rotina Weni faz a correspondência com os contatos e retroalimenta a base com os dados disponíveis, propondo criar os cadastros ausentes com identidade e pedido validados. Nos aplicativos individuais, a aplicação segue a revisão solicitada; no Noturno, ela é automática. O canal específico da compra só é informado quando há evidência: estar na API não prova que o pedido veio da Weni ou de uma ligação.

@@ -1,5 +1,13 @@
 # Contratos operacionais preservados
 
+## Contrato da Central · revisão 167
+
+- A Visão geral visível solicita novo corte a cada minuto. Não sobrepor solicitações nem trocar o corte de um detalhe aberto. Cada origem conserva sua periodicidade.
+- Delivery Home Center segue a permissão do segmento na sessão. Distinguir encerramentos Weni, execuções e solicitações medidas. Não transformar lacunas em zeros ou usar outra operação para completar a série.
+- Conferir o conjunto de fluxos ativos por identificador e por estado. Mudanças aprovadas alteram explicitamente a referência. Falha de inventário, timeout ou publicação incompleta preservam a pendência e a última prova válida.
+- O quadro expansível de Infraestrutura e as respostas administrativas do Elo usam a mesma projeção restrita. A sinalização identifica disponibilidade, atenção, falha, recuperação ou ausência de confirmação. Não receber segredos.
+- O destravamento do cofre é manual e reservado ao custodiante. Distinguir cópia, integridade, consistência, restauração e recuperação funcional. Não assumir que uma cópia geral inclui o cofre.
+
 ## Continuidade da nuvem em 27/12/2026
 
 Acompanhe a partida no Hub em Infraestrutura com o perfil de gestão autorizado. O Elo consulta o mesmo resumo administrativo. Verifique a hora da amostra, serviços com e sem sonda, agendamentos e evidência de retorno. Uma recuperação observada não demonstra a causa nem prova uma reinicialização completa. Siga o [procedimento de conferência](RECUPERACAO_DA_OPERACAO.md).

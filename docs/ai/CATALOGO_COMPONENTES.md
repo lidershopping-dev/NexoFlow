@@ -1,5 +1,7 @@
 # Catálogo de componentes do NexoFlow
 
+Para recuperação e isolamento dos ambientes, consulte o [roteiro da nuvem](RECUPERACAO_DA_OPERACAO.md). As auditorias de datas anteriores documentam o histórico. A operação vigente exige conferir a revisão instalada, o inventário privado e a última leitura válida.
+
 Guia de entrada para desenvolvimento e operação. Revisado em 15/12/2026. Confirme a revisão e o ambiente antes de aplicar procedimentos. A [Base Mestre](../planejamento/DIRETRIZES_E_CONHECIMENTO_NEXOFLOW.md) reúne decisões e a [auditoria operacional](../auditoria/README.md) dá acesso aos cortes datados. O repositório privado de operações mantém o inventário instalado e os recibos restritos.
 
 | Componente | Código e contrato | Onde conferir e quem atua |

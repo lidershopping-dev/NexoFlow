@@ -1,5 +1,7 @@
 # NexoFlow 1.5.65
 
+Para conferir a nuvem depois de manutenção, siga o [roteiro de recuperação](docs/ai/RECUPERACAO_DA_OPERACAO.md). O estado efetivo de cada serviço e as regras de reversão ficam no inventário privado de Operações.
+
 O **NexoFlow Windows** integra Weni e a API FarmaLíder nos segmentos FarmaLíder e Pets Líder. O **NexoFlow Métricas** consulta os dados dos dois segmentos no **PostgreSQL privado da VPS**. Os relatórios operacionais do Looker Studio foram descontinuados em 10/12/2026.
 
 O NexoFlow identifica pedidos registrados na API **independentemente de terem sido feitos por conversa na Weni, ligação telefônica ou outro atendimento externo**. A rotina Weni faz a correspondência com os contatos e retroalimenta a base com os dados disponíveis, propondo criar os cadastros ausentes com identidade e pedido validados. Nos aplicativos individuais, a aplicação segue a revisão solicitada; no Noturno, ela é automática. O canal específico da compra só é informado quando há evidência: estar na API não prova que o pedido veio da Weni ou de uma ligação.

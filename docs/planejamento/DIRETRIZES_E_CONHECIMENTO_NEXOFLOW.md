@@ -1,6 +1,12 @@
 # Base Mestre de Conhecimento do NexoFlow
 
-Referência compartilhada para Codex, Work e futuros responsáveis. Consolidação inicial em **10/11/2026**, com estado operacional revisto em **03/12/2026**. Este documento reúne decisões e liga os contratos especializados. Mudanças de operação seguem o procedimento e a autorização do destino.
+Referência compartilhada para Codex, Work e futuros responsáveis. Consolidação inicial em **10/11/2026**, com revisão de continuidade em **27/12/2026**. Este documento reúne decisões e liga os contratos especializados. Mudanças de operação seguem o procedimento e a autorização do destino.
+
+## Continuidade e ambientes em 27/12/2026
+
+A operação mantém destinos distintos para PRD e HML. O acesso de saída da atribuição Weni usa o proxy do próprio ambiente por DNS. Ao recriar serviços, preserve a separação e confira novamente destino, permissões e TLS. Os nomes técnicos históricos não determinam a função atual. Bancos e processadores de ensaio desativados permanecem fora da partida normal.
+
+A Central das duas marcas compartilha a mesma infraestrutura. Em Infraestrutura, os gestores autorizados acompanham a partida e as recuperações. A automação parcial continua sujeita às dependências externas e à validação em janela autorizada. Use o [roteiro de recuperação](../ai/RECUPERACAO_DA_OPERACAO.md) e o inventário privado de Operações. As seções datadas registram cortes históricos e não substituem a conferência da instalação.
 
 ## Diretriz vigente em 15/12/2026
 

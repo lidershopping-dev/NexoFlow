@@ -1,6 +1,8 @@
 # NexoFlow: contexto comum para agentes
 
-Versão do pacote: 2026-12-15. Este arquivo é a fonte comum de orientação, lida pelos adaptadores de cada IA. A Base Mestre existente continua sendo a entrada arquitetural e operacional do projeto.
+**Continuidade da nuvem em 27/12/2026.** Leia o [roteiro de recuperação](RECUPERACAO_DA_OPERACAO.md) antes de revisar serviços. Use PRD para produção e HML para homologação. Confirme o ambiente pelo destino da integração e pela identidade atendida. O nome técnico legado pode persistir por compatibilidade. Não reative componentes desativados para reproduzir totais de um corte anterior.
+
+Revisão operacional de 27/12/2026. Este arquivo é a fonte comum de orientação, lida pelos adaptadores de cada IA. A Base Mestre existente continua sendo a entrada arquitetural e operacional do projeto.
 
 ## 1. Objetivo e escopo
 

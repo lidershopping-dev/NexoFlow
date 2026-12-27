@@ -1,5 +1,7 @@
 # NexoFlow, instruções de trabalho
 
+Em tarefas de infraestrutura, leia também o [roteiro de recuperação](docs/ai/RECUPERACAO_DA_OPERACAO.md). Confira a revisão privada vigente, a função efetiva dos serviços e a separação de HML e PRD antes de alterar a partida.
+
 Identifique repositório, revisão, componente, ambiente, segmento e escopo autorizado. Leia o [contexto comum](docs/ai/PROJECT_CONTEXT.md), a [Base Mestre](docs/planejamento/DIRETRIZES_E_CONHECIMENTO_NEXOFLOW.md) e as seções pertinentes dos [contratos operacionais](docs/ai/CONTRATOS_OPERACIONAIS.md) antes de propor ou executar uma mudança. Confira instruções ancestrais e locais aplicáveis. Reutilize leituras confirmadas da mesma revisão.
 
 - Preserve PostgreSQL privado, última READY válida, escritor único, checkpoints, recibos, consentimentos e isolamento entre ambientes e segmentos. Métricas é o painel oficial. A matriz de leitura indica os contratos completos de pedidos, identidade, publicação, Recompra e Windows.

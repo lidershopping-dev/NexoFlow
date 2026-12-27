@@ -1,4 +1,8 @@
-# NexoFlow 1.5.30 — Guia de operação
+# NexoFlow | Guia de operação
+
+## Conferência da nuvem
+
+Para manutenção, consulte o [roteiro de recuperação](ai/RECUPERACAO_DA_OPERACAO.md). No Hub, abra Infraestrutura com o perfil de gestão. Confira o horário, os ambientes e os incidentes em aberto antes de tentar uma nova execução. As orientações do aplicativo Windows nas seções seguintes permanecem específicas da instalação local.
 
 O NexoFlow integra Weni e a API FarmaLíder para **FarmaLíder e Pets Líder**, mantendo dados separados por perfil. O objetivo é manter contatos e pedidos atualizados e publicar no PostgreSQL privado da VPS para o NexoFlow Métricas.
 

@@ -1,5 +1,9 @@
 # Contratos operacionais preservados
 
+## Continuidade da nuvem em 27/12/2026
+
+Acompanhe a partida no Hub em Infraestrutura com o perfil de gestão autorizado. O Elo consulta o mesmo resumo administrativo. Verifique a hora da amostra, serviços com e sem sonda, agendamentos e evidência de retorno. Uma recuperação observada não demonstra a causa nem prova uma reinicialização completa. Siga o [procedimento de conferência](RECUPERACAO_DA_OPERACAO.md).
+
 Ponto de partida para manutenção de código, operação e distribuição. Regras extraídas do [AGENTS.md de origem](https://github.com/felipetelesbarbosa/NexoFlow/blob/569c51ff4a7403770b8d3a003c16b5a07157b162/AGENTS.md) e organizadas por tarefa. Aplicam-se aos escopos descritos e às autorizações da sessão. Consulte a [Base Mestre](../planejamento/DIRETRIZES_E_CONHECIMENTO_NEXOFLOW.md) e os contratos executáveis da revisão afetada.
 
 ## Conferência antes da entrega

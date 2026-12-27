@@ -14,6 +14,12 @@ O painel comercial de Delivery usa a cobertura publicada de vendas do Métricas 
 
 Os eventos operacionais da Weni indicam abertura, transferência e encerramento. Um atendimento pode gerar vários registros técnicos. Dados do Weni Nexus sem chave analítica disponível não permitem afirmar o resultado da conversa.
 
+### Como conferir diferenças no Delivery
+
+Na FarmaLíder, compare somente dias encerrados e use o mesmo período nos dois ambientes. Uma compra ausente na consulta atual pode continuar no histórico. Para alterar sua classificação, é preciso confirmar a situação com a origem. Quando o total depende da interpretação de um desconto, a coincidência aritmética isolada não confirma a regra financeira.
+
+No Pets, separe a conferência de vendas da identificação de contatos. Um comprador pode ter vendas válidas mesmo com o vínculo na Weni em análise. Para acompanhar o repasse de uma leitura do Noturno ao Incremental, confira os recibos de origem e de consumo da mesma geração. Um dia fechado confirma a cobertura daquele dia. Pode faltar evidência para comprovar um repasse antigo.
+
 ## Visão geral
 
 NexoFlow Hub e Grupo Líder Hub apresentam a mesma operação com a identidade visual de cada marca. Para comparar resultados, selecione o mesmo ambiente, segmento, operação e período. Somar as duas marcas duplica os resultados.
@@ -43,6 +49,8 @@ Na Central, abra **Execuções** e selecione **E-Commerce** e a loja. Em **Catá
 No Catálogo, a disponibilidade depende da combinação de preço, oferta e saldo na política comercial selecionada. Uma loja presente nas duas políticas entra uma vez no total. **A confirmar** indica falta de evidência para a conclusão. Estoque desconhecido não equivale a estoque esgotado.
 
 A janela recente de pedidos prevalece quando há sobreposição com o histórico. Uma nova leitura pode incorporar cancelamentos ou atualizar a situação fiscal. Verifique a data do pedido e o período antes de comparar vendas. Se a conferência de uma carga falhar, a última leitura íntegra permanece disponível dentro do prazo de validade.
+
+A listagem de produtos e a conferência dos detalhes avançam em etapas. Compare a situação apenas entre produtos conferidos nas duas leituras. Se a situação do produto mudar, aguarde a nova verificação das variantes antes de considerar a disponibilidade anterior. Os dois domínios representam a mesma operação.
 
 ## Catálogo de APIs
 

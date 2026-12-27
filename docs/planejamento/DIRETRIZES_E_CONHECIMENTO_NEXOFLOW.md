@@ -1,6 +1,8 @@
 # Base Mestre de Conhecimento do NexoFlow
 
-## Decisões vigentes de 27/12/2026 · revisões 164 a 168
+## Decisões vigentes de 27/12/2026 · revisões 164 a 169
+
+No Delivery, centralize as abas quando couberem e preserve o acesso às extremidades na rolagem. Em Eventos Weni e Consumo de APIs, confira o espaçamento dos avisos e da paginação. Exiba o grupo “Aguardando conexão” somente se houver opções pendentes no seletor.
 
 As duas marcas compartilham a operação e mantêm identidade própria. Os ícones da navegação têm tamanho uniforme. A Visão geral atualiza a cada minuto quando visível. A primeira posição de um segmento não indica atividade.
 

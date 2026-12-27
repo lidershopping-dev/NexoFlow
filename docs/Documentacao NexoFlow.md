@@ -10,7 +10,7 @@ Na Visão geral, a página visível consulta um novo corte a cada minuto. A cons
 
 ### Navegação no Métricas
 
-No Delivery de FarmaLíder, Pets Líder e Home Center, as abas ficam em uma única linha. Em telas estreitas, deslize a barra para os lados ou use a tecla Tab para alcançar as demais opções.
+No Delivery de FarmaLíder, Pets Líder e Home Center, as abas ficam centralizadas em uma única linha quando há espaço. Em telas estreitas, deslize a barra para os lados ou use a tecla Tab para alcançar as demais opções.
 
 - **Pedidos** abre Pedidos dos clientes.
 - **Produtos** abre Produtos mais vendidos.

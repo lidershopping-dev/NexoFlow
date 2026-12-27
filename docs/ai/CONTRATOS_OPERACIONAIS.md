@@ -1,6 +1,8 @@
 # Contratos operacionais preservados
 
-## Contrato da Central · revisão 168
+## Contrato da Central · revisão 169
+
+No Delivery, centralize as abas quando couberem e preserve o acesso às extremidades na rolagem. Em Eventos Weni e Consumo de APIs, confira o espaçamento dos avisos e da paginação. Exiba o grupo “Aguardando conexão” somente se houver opções pendentes no seletor.
 
 - No Métricas das duas marcas, manter uma linha de abas de Delivery, com rolagem lateral quando necessário e rotas preservadas. Validar Pedidos, Produtos e Conversões nos três segmentos. Os botões de ação do Delivery e E-Commerce têm 42 px de altura, ícones de 16 px e margem zero. Usar 10 px entre botões em telas grandes e 8 px até 720 px.
 - A Visão geral visível solicita novo corte a cada minuto. Não sobrepor solicitações nem trocar o corte de um detalhe aberto. Cada origem conserva sua periodicidade.

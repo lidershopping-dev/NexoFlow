@@ -1,6 +1,8 @@
 # Catálogo de componentes do NexoFlow
 
-## Nuvem · revisão 168
+## Nuvem · revisão 169
+
+No Delivery, centralize as abas quando couberem e preserve o acesso às extremidades na rolagem. Em Eventos Weni e Consumo de APIs, confira o espaçamento dos avisos e da paginação. Exiba o grupo “Aguardando conexão” somente se houver opções pendentes no seletor.
 
 | Componente | O que consultar | Limite da leitura |
 | --- | --- | --- |

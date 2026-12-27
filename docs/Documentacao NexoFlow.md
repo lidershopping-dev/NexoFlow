@@ -8,6 +8,16 @@ Para manutenção, consulte o [roteiro de recuperação](https://github.com/feli
 
 Na Visão geral, a página visível consulta um novo corte a cada minuto. A consulta não inicia coleta comercial. Ao abrir um detalhe, o corte fica preservado para conferência. O horário ao lado de cada origem corresponde à leitura disponível. Selecione o período e confira a cobertura antes de comparar totais. A cor da marca identifica as operações ativas com leitura. Cinza ou ausência de leitura exige conferir a disponibilidade do período.
 
+### Navegação no Métricas
+
+No Delivery de FarmaLíder, Pets Líder e Home Center, as abas ficam em uma única linha. Em telas estreitas, deslize a barra para os lados ou use a tecla Tab para alcançar as demais opções.
+
+- **Pedidos** abre Pedidos dos clientes.
+- **Produtos** abre Produtos mais vendidos.
+- **Conversões** abre Pedidos dos Anúncios. Para consultar as campanhas, use **Anúncios**.
+
+Os links salvos continuam válidos. No Delivery e no E-Commerce, os botões Sobre os dados, Imprimir, Exportar PDF e Atualizar seguem o mesmo padrão em homologação e produção.
+
 ### Delivery Home Center
 
 Escolha Delivery e Home Center. Confira Visão geral, Execuções, Eventos Weni, Consumo de APIs e Documentação. Em Sistemas e Integrações e no Catálogo de APIs, diferencie atendimentos de Chats, automações de Flows e mídia Meta. Os encerramentos de Chats estão agrupados por dia de encerramento. A leitura pode chegar até o dia anterior. Um dia sem cobertura não representa zero atendimentos. Uma execução bem-sucedida não mede a quantidade de requisições HTTP nem confirma a integração de pedidos. As marcas compartilham informações, nunca some um painel ao outro.

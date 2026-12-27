@@ -1,6 +1,6 @@
 # NexoFlow 1.5.65
 
-**Central de Operações, revisão 167.** O [guia de operação](docs/Documentacao%20NexoFlow.md) inclui Home Center, atualização da Visão geral a cada minuto e o resumo expansível da recuperação em Infraestrutura. As funcionalidades de nuvem evoluem independentemente da versão do instalador Windows.
+**Central de Operações, revisão 168.** O [guia de operação](docs/Documentacao%20NexoFlow.md) inclui Home Center, atualização da Visão geral a cada minuto e o resumo expansível da recuperação em Infraestrutura. No Métricas, o Delivery usa uma linha de abas com acesso a Pedidos, Produtos e Conversões. As funcionalidades de nuvem evoluem independentemente da versão do instalador Windows.
 
 Para conferir a nuvem depois de manutenção, siga o [roteiro de recuperação](docs/ai/RECUPERACAO_DA_OPERACAO.md). O estado efetivo de cada serviço e as regras de reversão ficam no inventário privado de Operações.
 

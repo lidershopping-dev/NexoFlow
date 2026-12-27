@@ -1,8 +1,10 @@
 # Base Mestre de Conhecimento do NexoFlow
 
-## Decisões vigentes de 27/12/2026 · revisões 164 a 167
+## Decisões vigentes de 27/12/2026 · revisões 164 a 168
 
 As duas marcas compartilham a operação e mantêm identidade própria. Os ícones da navegação têm tamanho uniforme. A Visão geral atualiza a cada minuto quando visível. A primeira posição de um segmento não indica atividade.
+
+No Métricas, os três segmentos de Delivery usam uma linha de abas. Os nomes curtos Pedidos, Produtos e Conversões preservam os relatórios e links de origem. Conferir os botões e ícones no Delivery e no E-Commerce das duas marcas em homologação e produção.
 
 Delivery Home Center já tem leituras. Conferir cobertura do período em Execuções, Eventos Weni, Consumo de APIs e documentação. Distinguir chats encerrados, fluxos, anúncios e pedidos. A existência de uma integração não comprova que todas as rotinas estão ativas.
 

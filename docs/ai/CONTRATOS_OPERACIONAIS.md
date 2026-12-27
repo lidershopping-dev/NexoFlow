@@ -1,7 +1,8 @@
 # Contratos operacionais preservados
 
-## Contrato da Central · revisão 167
+## Contrato da Central · revisão 168
 
+- No Métricas das duas marcas, manter uma linha de abas de Delivery, com rolagem lateral quando necessário e rotas preservadas. Validar Pedidos, Produtos e Conversões nos três segmentos. Os botões de ação do Delivery e E-Commerce têm 42 px de altura, ícones de 16 px e margem zero. Usar 10 px entre botões em telas grandes e 8 px até 720 px.
 - A Visão geral visível solicita novo corte a cada minuto. Não sobrepor solicitações nem trocar o corte de um detalhe aberto. Cada origem conserva sua periodicidade.
 - Delivery Home Center segue a permissão do segmento na sessão. Distinguir encerramentos Weni, execuções e solicitações medidas. Não transformar lacunas em zeros ou usar outra operação para completar a série.
 - Conferir o conjunto de fluxos ativos por identificador e por estado. Mudanças aprovadas alteram explicitamente a referência. Falha de inventário, timeout ou publicação incompleta preservam a pendência e a última prova válida.

@@ -1,10 +1,11 @@
 # Catálogo de componentes do NexoFlow
 
-## Nuvem · revisão 167
+## Nuvem · revisão 168
 
 | Componente | O que consultar | Limite da leitura |
 | --- | --- | --- |
 | Hub e Elo | Infraestrutura → Recuperação da VPS, pelo gestor. Cabeçalho recolhível, detalhes por categoria, perguntas sobre disponibilidade e recuperação. | Uma porta acessível não atesta sucesso comercial. |
+| Métricas Delivery | Pedidos, Produtos e Conversões em uma linha de abas com rolagem horizontal quando necessário. | Conversões mostra pedidos dos anúncios. Anúncios mantém a visão de mídia. |
 | Delivery Home Center | Visão geral, Execuções, Eventos Weni, Consumo de APIs, manual, Sistemas e Integrações e Catálogo de APIs. | Chats por encerramento, Flows e Meta têm coberturas distintas. Sem medição não equivale a zero. |
 | Mídia Pets | Conferir leitura, recibo, publicação e Métricas por ambiente. | Exigir duas coletas naturais consecutivas depois de uma mudança. |
 | E-Commerce | Conferir origem, horário e cobertura de pedidos, preços, estoque e catálogo. | Compartilhamento autorizado de leitura não autoriza escrita cruzada. |

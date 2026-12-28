@@ -38,3 +38,7 @@ flowchart TD
 ```
 
 O executor e o escritor dependem do destino e do escopo da rotina. Consulte o [roteiro de auditoria estrutural](AUDITORIA_ESTRUTURAL.md) para confirmar a atribuição por segmento e ambiente. Artefatos históricos e o contrato do piloto mantêm seus próprios recortes.
+
+## Hub e Elo | Revisão 186
+
+Hub Web · Monitoramento → Elo reúne o acompanhamento administrativo e a qualidade das respostas. O assistente do Métricas usa o contexto da operação. Esta revisão se limita à Web.

@@ -65,3 +65,7 @@ A gestão de usuários é exclusiva do Super Admin. Em **Gerenciar Usuários**, 
 Ao preparar um convite, confira o destinatário, o perfil e os segmentos no resumo. Selecione as lojas de E-Commerce separadamente. Líder Shopping inclui Magazan e Home Center. FarmaLíder e Pets Líder têm seleções independentes. O perfil exclusivo de E-Commerce exige ao menos uma loja. O Líder Shopping está disponível para os perfis autorizados no ambiente selecionado.
 
 O ambiente exibido identifica a sessão atual. A entrada em produção depende da autorização correspondente. O convite para o Hub não concede acesso direto às contas dos provedores externos. Trate o link de convite como confidencial.
+
+## Hub e Elo | Revisão 186
+
+Em Monitoramento, abra Rotinas para conferir execuções e Elo para acompanhar a qualidade. Com acesso financeiro, confira a data do saldo e selecione o período antes de avaliar gastos. Um dia ainda aberto pode ter uso registrado e custo pendente. Na Ajuda, pergunte “O que são tokens em cache?” e peça um exemplo. Em homologação, os valores de demonstração são fictícios.

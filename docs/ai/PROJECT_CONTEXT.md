@@ -92,3 +92,7 @@ Mantenha código, configurações, documentação e versão rastreáveis. Limite
 Antes de mudança produtiva, prepare artefato, impacto, critérios de sucesso, reversão e autorização específica aplicável, incluindo recuperação durante a janela. Backups precisam de evidência de restauração apropriada, não só de execução.
 
 Entregue componente/ambiente/segmento, revisão base/candidata, mudança, testes, evidências e limites, estado real e próxima ação. Preserve histórico de decisões sem repetir cronologias em todos os adaptadores.
+
+## Hub e Elo | Revisão 186
+
+O Elo pode explicar conceitos mesmo sem leitura administrativa. A consulta de indicadores depende do perfil, do ambiente e da cobertura do período. Preserve essas distinções ao atualizar o assistente.

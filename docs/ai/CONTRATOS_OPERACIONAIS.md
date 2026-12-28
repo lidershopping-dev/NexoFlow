@@ -128,3 +128,7 @@ Reutilizar os planos, journals, capacidade e guardas existentes. Preservar byte 
 - Release Windows autorizado após checks; Hub somente código/homologação sem release ou escrita comercial. Datas finais/descontos não demonstrados permanecem pendentes, nunca inventar pagamento ou cobertura completa.
 
 Instalação Windows e perfis seguem os [procedimentos documentados](../README.md#uso-dos-aplicativos).
+
+## Hub e Elo | Revisão 186
+
+A integração de uso e custos não mede o saldo pré-pago. Preserve a data da conferência e a última leitura válida após falhas. Uma reserva interna não comprova cobrança. Não encerre uma pendência sem evidência de recuperação.

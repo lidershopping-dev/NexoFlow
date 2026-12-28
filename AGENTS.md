@@ -17,3 +17,7 @@ Identifique repositório, revisão, componente, ambiente, segmento e escopo auto
 - Preserve credenciais, diagnósticos privados e dados pessoais fora do Git público. Use português brasileiro e preserve identificadores técnicos.
 
 A [matriz de preservação](docs/ai/MATRIZ_PRESERVACAO_AGENTS.md) liga as orientações migradas à revisão anterior. Consulte o [histórico](docs/ai/HISTORICO_DAS_INSTRUCOES.md) para o contexto de releases e cortes anteriores.
+
+## Hub e Elo | Revisão 186
+
+Confira o acesso pelo painel, pela conversa e pela API. Teste troca de sessão e ambiente sem ampliar permissões. Nunca agregue as duas marcas.

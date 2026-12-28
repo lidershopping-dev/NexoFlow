@@ -320,3 +320,7 @@ O Work informou que a 001 foi aplicada com schemas vazios; não a repetir. A 002
 ### Complemento do inventário FARMA — 12/11/2026
 
 O inventário posterior fornecido pelo Work identifica 37 aliases, **cinco** mesclagens, 75 componentes com fonte e oito controles; amplia as três mesclagens antes conhecidas, sem autorizar apagar as duas sem gráficos. Ver [roteiro e gaps do contrato](../ROTEIRO%20INVENTARIO%20FARMA%20POSTGRESQL.md). A lista de fontes não prova ausência de células manuais. Atualização do leitor/conector posterior à 1.5.37 preserva pacotes Windows e contratos de publicação. Nenhuma nova homologação ou migração comercial foi executada pelo Codex.
+
+## Hub e Elo | Revisão 186
+
+Na análise, comece pela fonte e pela data de conferência. Compare períodos equivalentes. Registre lacunas e separe observação, hipótese e recomendação.

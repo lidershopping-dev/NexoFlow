@@ -151,6 +151,17 @@ O NexoFlow é distribuído sem chaves, tokens ou credenciais. Configure seus pr�
 
 ## Anúncios Meta e IA Manager
 
+### Mídia Paga • Custo por cliente
+
+Selecione a operação, o segmento e o período. Divida o investimento dos anúncios elegíveis pela quantidade de clientes distintos com pelo menos um pedido válido atribuído a esses anúncios no período. Inclua os clientes recorrentes. Conte a mesma pessoa uma única vez no total, mesmo que apareça em vários anúncios. Não some contagens diárias nem resultados das duas marcas.
+
+Com R$ 200 de investimento e quatro pedidos de uma mesma pessoa, o custo por cliente é R$ 200 e o custo por pedido é R$ 50. Se dois compradores distintos fizeram os quatro pedidos, o custo por cliente cai para R$ 100. O custo por pedido continua em R$ 50.
+
+- Confira a cobertura antes de interpretar o resultado. Uma leitura parcial pode mudar. Sem vínculo suficiente, o indicador fica em análise. Sem veiculação ou sem clientes em um recorte completo, a divisão não se aplica.
+- Para identificar WhatsApp, verifique o destino e o contato oficial mesmo quando o botão diz “Pedir cotação”. Um clique, uma conversa ou uma compra declarada pela plataforma, isoladamente, não comprovam a venda.
+- O custo de aquisição de clientes (CAC) pertence à Base de Clientes e a Vendas. Use o histórico para distinguir primeira compra de recompra e indique quando o resultado for estimado.
+
+
 A rotina Weni reconcilia eventos CTWA nos dois segmentos, e o Analytics mantém os campos na Base_Contatos, nos pedidos e no BI_Ads do Dashboard correto. O Noturno usa as mesmas etapas. Consulte [regras e instruções de Oscarzinho e Lili](RASTREAMENTO_META.md).
 
 

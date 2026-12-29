@@ -156,11 +156,11 @@ Prioridade máxima definida por Felipe: concluir o NexoFlow Incremental comercia
 | Weni — sincronização incremental de clientes | 1 hora |
 | Weni Insights — atendimentos e CSAT | 1 hora |
 | Analytics — vendas, pedidos e clientes | 1 hora |
-| Anúncios — Meta Ads, atribuição, ROAS e CAC | 1 hora |
+| Mídia Paga — Meta Ads, atribuição, ROAS e custo por cliente | 1 hora |
 | Recompra | 1 vez ao dia, após as fontes essenciais confirmadas |
 | Fechamento do NexoFlow Incremental | Diariamente às 00h10, `America/Belem` |
 
-O NexoFlow Incremental mantém a ordem check-up → Weni → Analytics e Anúncios → Recompra → Analytics final/publicação. Consolidar a execução diária com as rotinas incrementais por meio de checkpoints compartilhados e travas por segmento/fonte; não executar a mesma etapa simultaneamente nem repetir cargas já confirmadas. A atualização horária é incremental, não uma recarga de todo o histórico. Uma falha deve preservar o último snapshot confirmado e registrar pendência da fonte; aplicar as regras vigentes de retomada, consentimento, responsabilidade única de escrita, janela de atribuição e prova de primeira compra no CAC. No Brasil, os horários do projeto usam Belém.
+O NexoFlow Incremental mantém a ordem check-up → Weni → Analytics e Anúncios → Recompra → Analytics final/publicação. Consolidar a execução diária com as rotinas incrementais por meio de checkpoints compartilhados e travas por segmento/fonte; não executar a mesma etapa simultaneamente nem repetir cargas já confirmadas. A atualização horária é incremental, não uma recarga de todo o histórico. Uma falha deve preservar o último snapshot confirmado e registrar pendência da fonte; aplicar as regras vigentes de retomada, consentimento, responsabilidade única de escrita, janela de atribuição e deduplicação dos compradores no período. No Brasil, os horários do projeto usam Belém.
 
 Esta é a cadência alvo da migração, não confirmação de que todos os workflows já estejam implementados ou publicados. Manter o coletor e as agendas existentes de produção e preservar os recibos da Recompra (checkpoint v199) até a validação operacional e a transferência segura das responsabilidades comerciais. Homologar de forma isolada e ativar cada novo fluxo após os testes, verificando a primeira execução, o agendamento e a reversão. Não duplicar o processamento comercial no Windows e no Hub.
 
@@ -208,8 +208,8 @@ Conversas diárias por projeto/data medem o projeto: join por data não as trans
 | Indicador | Definição/condição |
 | --- | --- |
 | CPA de anúncio | Investimento comprovado / pedidos válidos únicos atribuídos no mesmo escopo; denominador zero ou custo desconhecido não gera valor fictício. |
-| CAC do período no Delivery → Anúncios | Investimento elegível dividido pelos compradores distintos com pedido atribuído no período filtrado. Cada comprador conta uma vez, incluindo quem já comprava antes. |
-| CAC de novos clientes em leitores com esse contrato | Investimento elegível dividido pelos compradores cuja primeira compra válida no histórico foi atribuída. |
+| Mídia Paga → Custo por cliente | Divida o investimento elegível pelos clientes distintos com pelo menos um pedido válido atribuído no período. Inclua novos e recorrentes. Cada cliente conta uma vez no total, mesmo com várias compras ou anúncios. Sem comprovação suficiente, mostre A confirmar. |
+| Base de Clientes e Vendas → CAC | Use o investimento em aquisição e os clientes novos com primeira compra comprovada. Identifique estimativas e informe a cobertura histórica. |
 | ROAS | Receita atribuída / investimento correspondente; receita somente associada deve ter outro rótulo. |
 | Conversão | Identificar se contato→comprador, conversa→venda ou clique→pedido; denominadores e cobertura compatíveis. |
 | LTV de clientes relacionados a anúncio | Definir coorte, modelo e corte; receita vitalícia desses clientes não equivale a receita causal do anúncio. Métrica desejada não é prova de implementação. |
@@ -227,7 +227,7 @@ Baselines: [FARMA](https://datastudio.google.com/reporting/e60ba3bc-fe88-417d-8a
 | Produtos mais vendidos | Receita, unidades e pedidos; Top 5 = receita dos cinco líderes / receita de todos os produtos elegíveis no mesmo período. |
 | Curva ABC | Receita, participação e acumulada recalculados no período; convenção 80/15/5 e fronteiras conforme contrato especializado. |
 | Público / Base de clientes | Distinguir contatos, compradores, ativos e sem compra observada. O cartão LTV usa o gasto médio dos compradores em todo o histórico disponível. |
-| Anúncios / Pedidos dos anúncios | Custos, evidências, coortes e pedidos verificáveis, sem duplicar receita ou inventar CAC/ROAS. |
+| Anúncios / Pedidos dos anúncios | Custos, evidências, coortes e pedidos verificáveis, sem duplicar receita ou inventar custo por cliente ou ROAS. |
 | Atualização | Coleta, gravação, publicação, conciliação, conector, cache e cobertura explicitados separadamente. |
 
 Preservar fontes atuais, visuais e permissões até aceitação formal. Campos com mesmo nome podem ter IDs distintos: validar bindings de controles/filtros, tipos, data/moeda e dimensão temporal. Blends podem multiplicar fatos; união vertical exige deduplicação e continuidade, sem substituir automaticamente o conector próprio.

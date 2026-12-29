@@ -1,5 +1,7 @@
 # NexoFlow 1.5.65
 
+**Hub e Métricas · referência mínima 208j.** Para alterações em NexoFlow e Grupo Líder Hub, consulte o [contrato de preservação da 208j](docs/ai/CONTRATOS_OPERACIONAIS.md#revisão-208j). Ele inclui o visual da 208h e as verificações do CRM em HML e PRD.
+
 **Central de Operações, revisão 169.** O [guia de operação](docs/Documentacao%20NexoFlow.md) inclui Home Center, atualização da Visão geral a cada minuto e o resumo expansível da recuperação em Infraestrutura. No Métricas, o Delivery usa uma linha de abas com acesso a Pedidos, Produtos e Conversões. As funcionalidades de nuvem evoluem independentemente da versão do instalador Windows.
 
 No Delivery, centralize as abas quando couberem e preserve o acesso às extremidades na rolagem. Em Eventos Weni e Consumo de APIs, confira o espaçamento dos avisos e da paginação. Exiba o grupo “Aguardando conexão” somente se houver opções pendentes no seletor.

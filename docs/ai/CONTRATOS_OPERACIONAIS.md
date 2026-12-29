@@ -1,5 +1,28 @@
 # Contratos operacionais preservados
 
+## Revisão 208j
+
+**Escopo de 29/12/2026.** A revisão 208j incorpora a 208h. Preserve estes comportamentos no Hub e no Métricas, inclusive ao reconstruir imagens, substituir arquivos ou integrar trabalho de outra frente. Compare a fonte com a versão efetivamente servida em cada ambiente. Se a base estiver atrasada, incorpore primeiro os ajustes validados que faltam. A 208j é o mínimo a preservar. Mantenha as melhorias posteriores.
+
+### CRM do E-Commerce
+
+- **Push.** Em CRM › Relatório, exiba a soma estimada dos dias válidos do Firebase dentro do período efetivo. Se faltar algum dia, informe “Cobertura parcial”, as datas da primeira e da última leitura e quantos dias têm dados de um total esperado. Diferencie o intervalo selecionado do intervalo que o relatório consegue consultar.
+- Conte uma leitura zero como válida. Deixe dias sem leitura fora da soma e preserve a lacuna no gráfico. Conte duplicatas idênticas uma vez e descarte o dia com leituras conflitantes. Sem dias válidos, sinalize a ausência de dados. Com todos os dias válidos, indique cobertura completa.
+- **WhatsApp.** Mostre as sessões de `recuperacaowenivtex` sem campanha ou meio confirmado em “Recuperação Weni · Sem campanha”, com origem no GA4. Mantenha pedidos e receita de `weniabandonedcart` na identificação comercial comprovada. A origem isolada não autoriza atribuir vendas. Preserve os filtros de rastreamento, a janela de atribuição e as regras de cálculo.
+
+### Interface herdada da 208h
+
+- Em Execuções, mantenha 18 px entre a divisória e o total e 20 px de espaçamento interno acima e abaixo dos títulos dos grupos. Confira FarmaLíder, Pets Líder, Home Center e E-Commerce.
+- Mantenha a Conciliação em Execuções › Conciliação, com seleção por segmento, fora da Visão geral.
+- O texto de “Copiar link” fica branco ao passar o mouse. No Grupo Líder Hub, preserve o ícone vermelho de Infraestrutura e o contraste nos dois temas. Respeite a identidade de cada marca.
+
+### Conferência por marca e ambiente
+
+Registre separadamente NexoFlow HML, NexoFlow PRD, Grupo Líder Hub HML e Grupo Líder Hub PRD. Identifique a revisão servida, o que foi testado e eventuais pendências. As marcas compartilham a operação. Nunca some os totais dos dois painéis.
+
+- **HML.** Confira a área de teste de links e teste a lógica do pacote com dados sintéticos para cobertura completa, parcial, ausente, zero e duplicatas. Verifique que sessões sem campanha não recebem pedidos ou receita. Mantenha os dados reais em produção.
+- **PRD.** Confira os cartões e a tabela de campanhas em leitura. Compare os valores com as fontes do mesmo período. Valide o intervalo exibido e a separação das origens. Use o corte atual, pois os totais variam a cada atualização.
+
 ## Contrato da Central · revisão 169
 
 No Delivery, centralize as abas quando couberem e preserve o acesso às extremidades na rolagem. Em Eventos Weni e Consumo de APIs, confira o espaçamento dos avisos e da paginação. Exiba o grupo “Aguardando conexão” somente se houver opções pendentes no seletor.

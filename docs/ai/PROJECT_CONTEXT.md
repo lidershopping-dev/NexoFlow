@@ -1,5 +1,7 @@
 # NexoFlow: contexto comum para agentes
 
+**Hub e Métricas · 29/12/2026.** A [revisão 208j](CONTRATOS_OPERACIONAIS.md#revisão-208j) é a referência mínima do NexoFlow e do Grupo Líder Hub em HML e PRD. Inclui o visual da 208h, a cobertura de Push e a separação entre sessões da Weni e vendas atribuídas. Preserve as evoluções posteriores ao conciliar a versão instalada com a fonte.
+
 **Revisões 164 a 169, 27/12/2026.** Hub nas duas marcas com ícones padronizados, indicadores por disponibilidade, Delivery Home Center e atualização da Visão geral a cada minuto. No Métricas Delivery, Pedidos corresponde aos pedidos dos clientes, Produtos aos mais vendidos e Conversões aos pedidos dos anúncios. Manter os links existentes e a navegação em uma linha. Não deduza atividade pela ordem visual. Separe dia sem cobertura, inatividade, execução, consumo medido e publicação. A recuperação é administrativa, com desbloqueio manual pelo custodiante e conferência por evidência. A orientação vigente não exige nova contratação. Preserve o histórico e não automatize a entrada de partes de chave.
 
 No Delivery, centralize as abas quando couberem e preserve o acesso às extremidades na rolagem. Em Eventos Weni e Consumo de APIs, confira o espaçamento dos avisos e da paginação. Exiba o grupo “Aguardando conexão” somente se houver opções pendentes no seletor.
@@ -96,3 +98,7 @@ Entregue componente/ambiente/segmento, revisão base/candidata, mudança, testes
 ## Hub e Elo | Revisão 186
 
 O Elo pode explicar conceitos mesmo sem leitura administrativa. A consulta de indicadores depende do perfil, do ambiente e da cobertura do período. Preserve essas distinções ao atualizar o assistente.
+
+### Validação da mídia em homologação · revisão 209
+
+Nas duas marcas, confira o aviso de simulação nas abas de mídia e nas respostas do Elo. Fora da amostra, mostre ausência de cobertura. Preserve as fontes e a identidade de cada ambiente. Mantenha os componentes de simulação fora de produção. Consulte o [Manual Mestre](https://github.com/felipetelesbarbosa/NexoFlow/blob/207d2d7ed883ee510c30697dd9689c12803fa578/docs/Documentacao%20NexoFlow.md).

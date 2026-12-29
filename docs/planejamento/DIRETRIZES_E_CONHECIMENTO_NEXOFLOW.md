@@ -1,5 +1,9 @@
 # Base Mestre de Conhecimento do NexoFlow
 
+## Hub e Métricas · 29/12/2026
+
+A [revisão 208j](../ai/CONTRATOS_OPERACIONAIS.md#revisão-208j) é a referência mínima para NexoFlow e Grupo Líder Hub em HML e PRD. Ela incorpora os ajustes visuais da 208h e preserva a distinção entre cobertura parcial do Firebase, sessões da Weni sem campanha e vendas com atribuição comprovada. Nas próximas alterações, conserve também as melhorias posteriores já validadas.
+
 ## Decisões vigentes de 27/12/2026 · revisões 164 a 169
 
 No Delivery, centralize as abas quando couberem e preserve o acesso às extremidades na rolagem. Em Eventos Weni e Consumo de APIs, confira o espaçamento dos avisos e da paginação. Exiba o grupo “Aguardando conexão” somente se houver opções pendentes no seletor.

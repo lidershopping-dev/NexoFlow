@@ -1,5 +1,7 @@
 # NexoFlow, instruções de trabalho
 
+**Hub e Métricas · revisão mínima 208j.** Em NexoFlow e Grupo Líder Hub, preserve a 208j, incluindo a 208h, em HML e PRD. Antes de editar ou publicar, compare a base com a versão em uso em cada ambiente e incorpore as mudanças posteriores já validadas. Siga o [contrato da 208j](docs/ai/CONTRATOS_OPERACIONAIS.md#revisão-208j) e registre o resultado de cada uma das quatro combinações.
+
 Para mudanças no Hub e no Métricas, valide as abas de Delivery em uma linha nas duas marcas, confira o contrato da revisão 169 e a documentação vigente. Inclua Delivery Home Center nas conferências autorizadas, valide o estado das leituras por ambiente e preserve a intervenção manual do custodiante. A fonte da configuração técnica é o inventário privado de Operações.
 
 No Delivery, centralize as abas quando couberem e preserve o acesso às extremidades na rolagem. Em Eventos Weni e Consumo de APIs, confira o espaçamento dos avisos e da paginação. Exiba o grupo “Aguardando conexão” somente se houver opções pendentes no seletor.

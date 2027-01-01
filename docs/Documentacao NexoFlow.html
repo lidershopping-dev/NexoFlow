@@ -189,6 +189,56 @@ corresponde à leitura disponível. Selecione o período e confira a
 cobertura antes de comparar totais. A cor da marca identifica as
 operações ativas com leitura. Cinza ou ausência de leitura exige
 conferir a disponibilidade do período.</p>
+<h3 id="monitoramento-execuções-e-eventos-weni">Monitoramento, Execuções
+e Eventos Weni</h3>
+<p>No Monitoramento, consulte Alertas, Rotinas ou Elo. Em Rotinas,
+expanda Outros fluxos e abra o segmento. O número ao lado do nome conta
+os fluxos do grupo. Um fluxo pode ter várias agendas. Chamadas por
+evento e intervalos de vários dias ficam fora dos horários diários.
+Confira o último recibo antes de concluir que a execução terminou. Uma
+rotina concluída pode ter entregas comerciais pendentes.</p>
+<p>O horário no cabeçalho segue Belém. A atualização de um minuto
+consulta as leituras disponíveis enquanto a página está ativa. A origem
+pode ter outra frequência. Em Infraestrutura, confira a fonte indicada
+em Processamentos antes de comparar o número de rotinas com as
+agendas.</p>
+<p>Em Execuções, abra Resumo por rotina. Planejamento de execução mostra
+as rotinas configuradas. No Delivery, Coletas e atividades agrupa o que
+apareceu no período. No E-Commerce, a relação de coletas usa as
+verificações da operação. Em Eventos Weni, expanda Eventos técnicos para
+consultar os detalhes. Uma recuperação histórica mantém a data da
+ocorrência, mesmo quando o Hub recebe o evento depois.</p>
+<p>Em Consumo de APIs, confira a origem e a janela. O tráfego do painel,
+a execução de um fluxo e o recebimento de um webhook são medições
+distintas. Uma origem sem medição não comprova ausência de
+atividade.</p>
+<h3 id="hub-e-crm-nas-duas-marcas">Hub e CRM nas duas marcas</h3>
+<p>Em Execuções, abra Conciliação e escolha o segmento. No E-Commerce,
+acesse CRM e depois Relatório. Desde a revisão 208j, o cartão de Push
+soma os dias com leitura válida do Firebase. Confira o intervalo e a
+quantidade de dias cobertos antes de comparar períodos. Para WhatsApp, a
+origem de recuperação da Weni sem campanha confirmada permite contar
+sessões. Atribuir receita exige o vínculo comercial.</p>
+<h3 id="mídia-paga-em-homologação">Mídia Paga em homologação</h3>
+<p>A revisão 209 introduziu uma amostra de laboratório. Na homologação
+operacional, confira a origem e a data de cada leitura. Use dados reais
+com acesso externo somente para leitura. Uma amostra de laboratório não
+comprova cobertura comercial. Mantenha a simulação restrita aos
+testes.</p>
+<p>Em produção, diferencie o valor declarado pelas plataformas da
+receita faturada conciliada. O ROAS conciliado exige investimento
+elegível no mesmo período, destinos comprovados e vínculos válidos.
+Considere os valores em revisão separadamente e preserve a precisão até
+a apresentação. As duas marcas mostram a mesma operação.</p>
+<h3 id="visão-geral-do-delivery-e-impressão">Visão geral do Delivery e
+impressão</h3>
+<p>Na FarmaLíder, na Pets Líder e no Home Center, confira os
+indicadores, a evolução diária, a composição e o calendário. O traço
+indica que o valor não foi confirmado. Zero vendas exige leitura válida.
+O Home Center aguarda a integração dos pedidos.</p>
+<p>No iFood, use Imprimir para abrir a janela do navegador. Em Exportar
+PDF, clique em Continuar e escolha Salvar como PDF. O aviso de conexão
+faz parte da leitura.</p>
 <h3 id="navegação-no-métricas">Navegação no Métricas</h3>
 <p>No Delivery de FarmaLíder, Pets Líder e Home Center, as abas ficam
 centralizadas em uma única linha quando há espaço. Em telas estreitas,
@@ -473,6 +523,31 @@ por assunto</a></p>
 seus próprios acessos e mantenha-os privados. Veja <a
 href="../SECURITY.md">Segurança</a>.</p>
 <h2 id="anúncios-meta-e-ia-manager">Anúncios Meta e IA Manager</h2>
+<h3 id="mídia-paga--custo-por-cliente">Mídia Paga • Custo por
+cliente</h3>
+<p>Selecione a operação, o segmento e o período. Divida o investimento
+dos anúncios elegíveis pela quantidade de clientes distintos com pelo
+menos um pedido válido atribuído a esses anúncios no período. Inclua os
+clientes recorrentes. Conte a mesma pessoa uma única vez no total, mesmo
+que apareça em vários anúncios. Não some contagens diárias nem
+resultados das duas marcas.</p>
+<p>Com R$ 200 de investimento e quatro pedidos de uma mesma pessoa, o
+custo por cliente é R$ 200 e o custo por pedido é R$ 50. Se dois
+compradores distintos fizeram os quatro pedidos, o custo por cliente cai
+para R$ 100. O custo por pedido continua em R$ 50.</p>
+<ul>
+<li>Confira a cobertura antes de interpretar o resultado. Uma leitura
+parcial pode mudar. Sem vínculo suficiente, o indicador fica em análise.
+Sem veiculação ou sem clientes em um recorte completo, a divisão não se
+aplica.</li>
+<li>Para identificar WhatsApp, verifique o destino e o contato oficial
+mesmo quando o botão diz “Pedir cotação”. Um clique, uma conversa ou uma
+compra declarada pela plataforma, isoladamente, não comprovam a
+venda.</li>
+<li>O custo de aquisição de clientes (CAC) pertence à Base de Clientes e
+a Vendas. Use o histórico para distinguir primeira compra de recompra e
+indique quando o resultado for estimado.</li>
+</ul>
 <p>A rotina Weni reconcilia eventos CTWA nos dois segmentos, e o
 Analytics mantém os campos na Base_Contatos, nos pedidos e no BI_Ads do
 Dashboard correto. O Noturno usa as mesmas etapas. Consulte <a
@@ -509,4 +584,4 @@ href="COTAS%20SHEETS%20HISTORICO%201.5.30.md">diagnóstico e os comandos
 de retomada</a>.</p>
 </body>
 </html>
-<!-- NexoFlow documentation: source-sha256=c0c60dca95b59ef0195843e3af67abdb81d3a2852f4b9051804fb26f2e184f55 content-sha256=bd5a30ce72edb3ea5722800c99667bb60d8c022f352cc781e9c62a98d1d100d5 -->
+<!-- NexoFlow documentation: source-sha256=22f4f7b9d70d5ca51e6987ba6b17cd9ec05b5c267a1e03e1c931491195abd069 content-sha256=a250b8b32795c003dc310a5df19726681a66428f45020ac788b6dde0a6c31d81 -->

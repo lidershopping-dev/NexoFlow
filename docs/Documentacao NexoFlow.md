@@ -8,6 +8,32 @@ Para manutenção, consulte o [roteiro de recuperação](https://github.com/feli
 
 Na Visão geral, a página visível consulta um novo corte a cada minuto. A consulta não inicia coleta comercial. Ao abrir um detalhe, o corte fica preservado para conferência. O horário ao lado de cada origem corresponde à leitura disponível. Selecione o período e confira a cobertura antes de comparar totais. A cor da marca identifica as operações ativas com leitura. Cinza ou ausência de leitura exige conferir a disponibilidade do período.
 
+### Monitoramento, Execuções e Eventos Weni
+
+No Monitoramento, consulte Alertas, Rotinas ou Elo. Em Rotinas, expanda Outros fluxos e abra o segmento. O número ao lado do nome conta os fluxos do grupo. Um fluxo pode ter várias agendas. Chamadas por evento e intervalos de vários dias ficam fora dos horários diários. Confira o último recibo antes de concluir que a execução terminou. Uma rotina concluída pode ter entregas comerciais pendentes.
+
+O horário no cabeçalho segue Belém. A atualização de um minuto consulta as leituras disponíveis enquanto a página está ativa. A origem pode ter outra frequência. Em Infraestrutura, confira a fonte indicada em Processamentos antes de comparar o número de rotinas com as agendas.
+
+Em Execuções, abra Resumo por rotina. Planejamento de execução mostra as rotinas configuradas. No Delivery, Coletas e atividades agrupa o que apareceu no período. No E-Commerce, a relação de coletas usa as verificações da operação. Em Eventos Weni, expanda Eventos técnicos para consultar os detalhes. Uma recuperação histórica mantém a data da ocorrência, mesmo quando o Hub recebe o evento depois.
+
+Em Consumo de APIs, confira a origem e a janela. O tráfego do painel, a execução de um fluxo e o recebimento de um webhook são medições distintas. Uma origem sem medição não comprova ausência de atividade.
+
+### Hub e CRM nas duas marcas
+
+Em Execuções, abra Conciliação e escolha o segmento. No E-Commerce, acesse CRM e depois Relatório. Desde a revisão 208j, o cartão de Push soma os dias com leitura válida do Firebase. Confira o intervalo e a quantidade de dias cobertos antes de comparar períodos. Para WhatsApp, a origem de recuperação da Weni sem campanha confirmada permite contar sessões. Atribuir receita exige o vínculo comercial.
+
+### Mídia Paga em homologação
+
+A revisão 209 introduziu uma amostra de laboratório. Na homologação operacional, confira a origem e a data de cada leitura. Use dados reais com acesso externo somente para leitura. Uma amostra de laboratório não comprova cobertura comercial. Mantenha a simulação restrita aos testes.
+
+Em produção, diferencie o valor declarado pelas plataformas da receita faturada conciliada. O ROAS conciliado exige investimento elegível no mesmo período, destinos comprovados e vínculos válidos. Considere os valores em revisão separadamente e preserve a precisão até a apresentação. As duas marcas mostram a mesma operação.
+
+### Visão geral do Delivery e impressão
+
+Na FarmaLíder, na Pets Líder e no Home Center, confira os indicadores, a evolução diária, a composição e o calendário. O traço indica que o valor não foi confirmado. Zero vendas exige leitura válida. O Home Center aguarda a integração dos pedidos.
+
+No iFood, use Imprimir para abrir a janela do navegador. Em Exportar PDF, clique em Continuar e escolha Salvar como PDF. O aviso de conexão faz parte da leitura.
+
 ### Navegação no Métricas
 
 No Delivery de FarmaLíder, Pets Líder e Home Center, as abas ficam centralizadas em uma única linha quando há espaço. Em telas estreitas, deslize a barra para os lados ou use a tecla Tab para alcançar as demais opções.

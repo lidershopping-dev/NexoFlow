@@ -99,14 +99,16 @@ Entregue componente/ambiente/segmento, revisão base/candidata, mudança, testes
 
 O Elo pode explicar conceitos mesmo sem leitura administrativa. A consulta de indicadores depende do perfil, do ambiente e da cobertura do período. Preserve essas distinções ao atualizar o assistente.
 
-### Validação da mídia em homologação · revisão 209
+### Paridade comercial e isolamento dos ambientes
 
-Nas duas marcas, confira o aviso de simulação nas abas de mídia e nas respostas do Elo. Fora da amostra, mostre ausência de cobertura. Preserve as fontes e a identidade de cada ambiente. Mantenha os componentes de simulação fora de produção. Consulte o [Manual Mestre](https://github.com/felipetelesbarbosa/NexoFlow/blob/207d2d7ed883ee510c30697dd9689c12803fa578/docs/Documentacao%20NexoFlow.md).
+Em todas as operações e segmentos das duas marcas, HML usa a mesma interface e os mesmos indicadores comerciais reais de PRD. Compare a fonte, o período e o corte de Belém. HML e PRD têm credenciais, permissões, bancos, filas, recibos e históricos operacionais separados. Identifique o ambiente de destino e a origem comercial em cada leitura. Nunca some resultados entre domínios ou ambientes. Substitua a mesma leitura de forma idempotente. Conte cada contato uma única vez na união de grupos.
+
+Em HML, permita somente consultas externas de leitura. Quando indispensável, restrinja POST à autenticação técnica e a relatórios sem efeitos comerciais em destinos e operações previamente validados. Bloqueie disparos e alterações de clientes, consentimentos, grupos, modelos, pedidos, campanhas, anúncios e investimentos. Preserve as ações autorizadas de produção. Não promova leitores ou restrições exclusivos de HML.
+
+Restrinja dados sintéticos ao laboratório. Em caso de indisponibilidade, informe a fonte e o último corte válido. Não mostre um intervalo diferente como resposta ao filtro solicitado. Mantenha os pedidos do Home Center em espera até que a integração comercial esteja disponível.
 
 ### Centrais e Métricas nas duas marcas
 
 Use os estilos de ação da marca também em barras, ícones, foco e realce de grupos expansíveis. Confira o alinhamento de Aplicar período nos dois eixos. Compare as duas marcas em homologação e depois em produção, com e sem dados. Preserve os nomes Alertas, Rotinas e Elo e a indicação única do horário de Belém.
-
-A interface de homologação deve acompanhar a de produção. Use fontes externas autorizadas para leitura, com armazenamento, recibos e permissões separados por ambiente e segmento. Restrinja amostras fictícias a testes isolados. Valide a procedência e o período antes de declarar paridade comercial. Em homologação, bloqueie disparos e POST nas integrações externas, inclusive Weni, VTEX e FarmaLíder. Se uma consulta exigir POST, deixe a fonte explicitamente indisponível até existir leitura compatível. Não aponte HML para os bancos ou filas de produção. Preserve o estado de espera do Home Center enquanto a integração de pedidos estiver indisponível.
 
 Confirme a recuperação pelo recibo da própria execução e pela janela afetada. Preserve os registros anteriores. Não use sucesso técnico para inferir entrega, consentimento ou atribuição de receita.

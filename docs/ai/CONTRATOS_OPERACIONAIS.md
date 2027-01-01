@@ -20,7 +20,7 @@
 
 Registre separadamente NexoFlow HML, NexoFlow PRD, Grupo Líder Hub HML e Grupo Líder Hub PRD. Identifique a revisão servida, o que foi testado e eventuais pendências. As marcas compartilham a operação. Nunca some os totais dos dois painéis.
 
-- **HML.** Confira a área de teste de links e teste a lógica do pacote com dados sintéticos para cobertura completa, parcial, ausente, zero e duplicatas. Verifique que sessões sem campanha não recebem pedidos ou receita. Mantenha os dados reais em produção.
+- **HML.** Confira as leituras comerciais reais nas duas marcas com o mesmo período e corte de PRD. Teste links, cobertura completa, parcial, ausente, zero e duplicatas com dados sintéticos exclusivamente em laboratório. Preserve sessões sem campanha fora dos pedidos e da receita atribuída.
 - **PRD.** Confira os cartões e a tabela de campanhas em leitura. Compare os valores com as fontes do mesmo período. Valide o intervalo exibido e a separação das origens. Use o corte atual, pois os totais variam a cada atualização.
 
 ## Contrato da Central · revisão 169
@@ -155,3 +155,11 @@ Instalação Windows e perfis seguem os [procedimentos documentados](../README.m
 ## Hub e Elo | Revisão 186
 
 A integração de uso e custos não mede o saldo pré-pago. Preserve a data da conferência e a última leitura válida após falhas. Uma reserva interna não comprova cobrança. Não encerre uma pendência sem evidência de recuperação.
+
+### Paridade comercial e isolamento dos ambientes
+
+Em todas as operações e segmentos das duas marcas, HML usa a mesma interface e os mesmos indicadores comerciais reais de PRD. Compare a fonte, o período e o corte de Belém. HML e PRD têm credenciais, permissões, bancos, filas, recibos e históricos operacionais separados. Identifique o ambiente de destino e a origem comercial em cada leitura. Nunca some resultados entre domínios ou ambientes. Substitua a mesma leitura de forma idempotente. Conte cada contato uma única vez na união de grupos.
+
+Em HML, permita somente consultas externas de leitura. Quando indispensável, restrinja POST à autenticação técnica e a relatórios sem efeitos comerciais em destinos e operações previamente validados. Bloqueie disparos e alterações de clientes, consentimentos, grupos, modelos, pedidos, campanhas, anúncios e investimentos. Preserve as ações autorizadas de produção. Não promova leitores ou restrições exclusivos de HML.
+
+Restrinja dados sintéticos ao laboratório. Em caso de indisponibilidade, informe a fonte e o último corte válido. Não mostre um intervalo diferente como resposta ao filtro solicitado. Mantenha os pedidos do Home Center em espera até que a integração comercial esteja disponível.
